@@ -215,6 +215,12 @@ function bot_ttnProcess() {
     } else if (res.state === 'transient') {
       patches.push({ row: r._row, fields: { note: '⏳ ' + res.error } });
       bot_log('УВАГА', 'НП: тимчасовий збій', r.ttn + ' · ' + res.error);
+    } else if (bot_npSentError_(res.error)) {                           // уже надрукована/відправлена поза ботом — не помилка, просто не наша черга
+      patches.push({ row: r._row, fields: { status: 'Знято', note: '📦 уже надрукована/відправлена в НП — у реєстр не беру', npRef: res.ref || '' } });
+      bot_log('ІНФО', 'ТТН ' + r.ttn, 'уже надрукована в НП — знято з черги');
+    } else if (bot_npMissingError_(res.error)) {
+      patches.push({ row: r._row, fields: { status: 'Знято', note: 'НП не бачить ТТН у кабінеті — знято з черги' } });
+      bot_log('УВАГА', 'ТТН ' + r.ttn, 'НП не знайшла ТТН у кабінеті — знято з черги');
     } else {
       patches.push({ row: r._row, fields: { status: 'Помилка НП', note: res.error, npRef: res.ref || '' } });
       errs.push(bot_code(r.ttn) + ': ' + bot_esc(res.error));
@@ -229,6 +235,20 @@ function bot_ttnProcess() {
   var left = bot_readTtnRows().filter(function (r) { return r.status === 'Новий'; }).length;
   if (okNow && (okNow >= 3 || left > 0)) bot_sendToOwners('✅ Записано в НП: ' + okNow + ' ТТН' + (left ? ' · лишилось в черзі: ' + left + ' (по ~6 на хвилину)' : ' · черга порожня'));
   if (errs.length) bot_sendToOwners('❌ <b>Помилка НП</b> — опис не записано (повторів не буде, ТТН не піде в реєстр, доки ви не вирішите):\n\n' + errs.join('\n') + '\n\nСвій текст: <code>/setdesc ТТН текст</code>; повторити: <code>/retry</code>.');
+}
+
+/** НП відмовляє, бо накладну вже надруковано/відправлено поза ботом («Document is already printed»): опис писати нічого, у реєстр її теж не треба. */
+function bot_npSentError_(text) { return /already\s+printed|already\s+(sent|in\s+registry|scansheet)|вже\s+надрукован/i.test(String(text || '')); }
+/** НП не бачить ТТН у кабінеті (інший кабінет / видалена). */
+function bot_npMissingError_(text) { return /НП не знайшла ТТН .* у вашому кабінеті/.test(String(text || '')); }
+
+/** Рядки «Помилка НП» зі старих збоїв «вже надрукована» → «Знято» тихо (щоб не нагадувати про них у кожному реєстрі). */
+function bot_retireSentErrors_() {
+  var rows = bot_readTtnRows().filter(function (r) { return r.status === 'Помилка НП' && !r.registry && (bot_npSentError_(r.note) || bot_npMissingError_(r.note)); });
+  if (!rows.length) return 0;
+  bot_ttnPatch(rows.map(function (r) { return { row: r._row, fields: { status: 'Знято', note: bot_npSentError_(r.note) ? '📦 уже надрукована/відправлена в НП — у реєстр не беру' : 'НП не бачить ТТН у кабінеті — знято з черги' } }; }));
+  bot_log('ІНФО', 'ТТН знято', rows.map(function (r) { return r.ttn; }).join(', ') + ' · вже відправлені / не в кабінеті');
+  return rows.length;
 }
 
 // ---------- команди власника ----------

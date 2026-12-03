@@ -3988,6 +3988,12 @@ function bot_ttnProcess() {
     } else if (res.state === 'transient') {
       patches.push({ row: r._row, fields: { note: '⏳ ' + res.error } });
       bot_log('УВАГА', 'НП: тимчасовий збій', r.ttn + ' · ' + res.error);
+    } else if (bot_npSentError_(res.error)) {                           // уже надрукована/відправлена поза ботом — не помилка, просто не наша черга
+      patches.push({ row: r._row, fields: { status: 'Знято', note: '📦 уже надрукована/відправлена в НП — у реєстр не беру', npRef: res.ref || '' } });
+      bot_log('ІНФО', 'ТТН ' + r.ttn, 'уже надрукована в НП — знято з черги');
+    } else if (bot_npMissingError_(res.error)) {
+      patches.push({ row: r._row, fields: { status: 'Знято', note: 'НП не бачить ТТН у кабінеті — знято з черги' } });
+      bot_log('УВАГА', 'ТТН ' + r.ttn, 'НП не знайшла ТТН у кабінеті — знято з черги');
     } else {
       patches.push({ row: r._row, fields: { status: 'Помилка НП', note: res.error, npRef: res.ref || '' } });
       errs.push(bot_code(r.ttn) + ': ' + bot_esc(res.error));
@@ -4002,6 +4008,20 @@ function bot_ttnProcess() {
   var left = bot_readTtnRows().filter(function (r) { return r.status === 'Новий'; }).length;
   if (okNow && (okNow >= 3 || left > 0)) bot_sendToOwners('✅ Записано в НП: ' + okNow + ' ТТН' + (left ? ' · лишилось в черзі: ' + left + ' (по ~6 на хвилину)' : ' · черга порожня'));
   if (errs.length) bot_sendToOwners('❌ <b>Помилка НП</b> — опис не записано (повторів не буде, ТТН не піде в реєстр, доки ви не вирішите):\n\n' + errs.join('\n') + '\n\nСвій текст: <code>/setdesc ТТН текст</code>; повторити: <code>/retry</code>.');
+}
+
+/** НП відмовляє, бо накладну вже надруковано/відправлено поза ботом («Document is already printed»): опис писати нічого, у реєстр її теж не треба. */
+function bot_npSentError_(text) { return /already\s+printed|already\s+(sent|in\s+registry|scansheet)|вже\s+надрукован/i.test(String(text || '')); }
+/** НП не бачить ТТН у кабінеті (інший кабінет / видалена). */
+function bot_npMissingError_(text) { return /НП не знайшла ТТН .* у вашому кабінеті/.test(String(text || '')); }
+
+/** Рядки «Помилка НП» зі старих збоїв «вже надрукована» → «Знято» тихо (щоб не нагадувати про них у кожному реєстрі). */
+function bot_retireSentErrors_() {
+  var rows = bot_readTtnRows().filter(function (r) { return r.status === 'Помилка НП' && !r.registry && (bot_npSentError_(r.note) || bot_npMissingError_(r.note)); });
+  if (!rows.length) return 0;
+  bot_ttnPatch(rows.map(function (r) { return { row: r._row, fields: { status: 'Знято', note: bot_npSentError_(r.note) ? '📦 уже надрукована/відправлена в НП — у реєстр не беру' : 'НП не бачить ТТН у кабінеті — знято з черги' } }; }));
+  bot_log('ІНФО', 'ТТН знято', rows.map(function (r) { return r.ttn; }).join(', ') + ' · вже відправлені / не в кабінеті');
+  return rows.length;
 }
 
 // ---------- команди власника ----------
@@ -4732,6 +4752,7 @@ function bot_registryRun_(opts) {
   var reg = pending, ttns, nos;
   var sel = null;
   if (!reg) {
+    bot_withLock(bot_retireSentErrors_);                                              // старі «вже надруковано» — тихо знімаємо, не нагадуємо щодня
     sel = bot_withLock(function () { return bot_regSelect(bot_readTtnRows(), bot_readOrders(), bot_descFromOrder()); });
     if (sel.excluded.length) {
       var lines = sel.excluded.map(function (x) { return bot_code(x.ttn) + ' (№' + bot_esc(x.orders) + ') — ' + bot_esc(x.reason); });
@@ -4748,9 +4769,19 @@ function bot_registryRun_(opts) {
     if (!refs.length) return { done: true, text: opts.manual ? 'НП не знайшла жодної ТТН.' : '' };
     var created = bot_npCreateScanSheet_(refs);
     var okRefs = created.ok.map(function (x) { return x.Ref || x; });
-    var failed = created.errors.map(function (x) { return (x.Number || x.Ref || '') + ' ' + (x.Error || x.Message || JSON.stringify(x)); });
+    var sentTtns = [];
+    var failed = created.errors.filter(function (x) {
+      var txt = String(x.Error || x.Message || ''), num = String(x.Number || '');
+      if (bot_npSentError_(txt) && num) { sentTtns.push(num); return false; }              // уже надрукована поза ботом — не помилка
+      return true;
+    }).map(function (x) { return (x.Number || x.Ref || '') + ' ' + (x.Error || x.Message || JSON.stringify(x)); });
+    if (sentTtns.length) {
+      bot_ttnPatch(bot_readTtnRows().filter(function (x) { return sentTtns.indexOf(x.ttn) >= 0 && !x.registry; }).map(function (x) { return { row: x._row, fields: { status: 'Знято', note: '📦 уже надрукована/відправлена в НП — у реєстр не беру' } }; }));
+      bot_log('ІНФО', 'реєстр', 'уже надруковані в НП, пропущено: ' + sentTtns.join(', '));
+    }
+    if (!okRefs.length && !created.ref && sentTtns.length && !failed.length) return { done: true, text: opts.manual ? 'Усі ТТН уже надруковані в НП — нового реєстру немає.' : '' };
     if (!okRefs.length && !created.ref) throw new Error('НП не створила реєстр: ' + (failed.join('; ') || JSON.stringify(created.raw).slice(0, 300)));
-    var used = (okRefs.length ? okRefs : refs).map(function (rf) { return ref2ttn[rf]; }).filter(Boolean);
+    var used = (okRefs.length ? okRefs : refs).map(function (rf) { return ref2ttn[rf]; }).filter(function (u) { return u && sentTtns.indexOf(u.ttn) < 0; });
     ttns = used.map(function (u) { return u.ttn; });
     nos = bot_regOrderNos_(ttns);
     if (failed.length) bot_sendToOwners('⚠️ НП не додала в реєстр: ' + bot_esc(failed.join('; ')) + ' — ці ТТН залишились на наступний раз.');
@@ -4832,6 +4863,7 @@ function bot_registryTick(now, minutes, today) {
   var regMin = bot_parseTimeSetting_(bot_setting('REGISTRY_TIME', '10:00'), 600);
   if (minutes >= remindMin && bot_prop(BOT_PROP.LAST_REMIND_DATE) !== today) {
     bot_setProp(BOT_PROP.LAST_REMIND_DATE, today);
+    bot_withLock(bot_retireSentErrors_);                                                // «вже надруковано» / «не в кабінеті» — не нагадуємо
     var bad = bot_readTtnRows().filter(function (r) {
       return !r.registry && (r.status === 'Чекає рішення' || r.status === 'Помилка НП') && bot_ttnOrderNos(r.orders).some(function (n) { return n > bot_descFromOrder(); });
     });

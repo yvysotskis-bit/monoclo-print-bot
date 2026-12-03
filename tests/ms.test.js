@@ -980,3 +980,33 @@ test('Склад реєстру: чиста логіка — порядок ро
   assert.deepEqual([...sum.groups[0].colors[0].sizes.map(z => z.size)], ['S', 'XL', 'XXL']);
   assert.ok(/Стікерпаки — 1 шт/.test(c.bot_regSummaryText(sum, '105-1', '27.10', 2)));
 });
+
+test('НП: «Document is already printed» — ТТН уже відправлена поза ботом: тихо «Знято», без помилки власнику й без нагадувань у реєстрі', () => {
+  const env = liveEnv(); const c = env.ctx;
+  const old = env.np.handler;
+  env.np.handler = (p) => (p.calledMethod === 'update' && env.printed ? { __error: 'Document is already printed' } : old(p));
+  env.printed = true;
+  env.update(groupMsg(CAPN(15101, T1))); env.poll();
+  assert.equal(ttnRows(env)[0].status, 'Знято'); assert.ok(/уже надрукована/.test(ttnRows(env)[0].note));
+  assert.ok(!ownerTexts(env).some(t => /Помилка НП|already printed|До реєстру не ввійшли/.test(t)));
+  env.setNow('2026-10-07T07:00:00Z'); env.poll();
+  assert.equal((env.scans || []).length, 0);
+  assert.ok(!ownerTexts(env).some(t => /До реєстру не ввійшли/.test(t)));
+});
+
+test('Старі рядки «Помилка НП: already printed» / «не знайшла ТТН у кабінеті» знімаються тихо перед реєстром, інші помилки лишаються', () => {
+  const env = liveEnv(); const c = env.ctx;
+  env.docs[T2] = npDoc(T2);
+  env.update(groupMsg(CAPN(15101, T1))); env.update(groupMsg(CAPN(15102, T2))); env.update(groupMsg(CAPN(15103, '20451556067720'))); env.poll();
+  const row = (t) => ttnRows(env).find(r => r.ttn === t);
+  c.bot_ttnPatch([{ row: row(T1)._row, fields: { status: 'Помилка НП', note: 'НП: Document is already printed' } }]);
+  c.bot_ttnPatch([{ row: row('20451556067720')._row, fields: { status: 'Помилка НП', note: 'НП не знайшла ТТН 20451556067720 у вашому кабінеті' } }]);
+  c.bot_ttnPatch([{ row: row(T2)._row, fields: { status: 'Помилка НП', note: 'НП: якась інша помилка' } }]);
+  const n0 = ownerTexts(env).length;
+  env.setNow('2026-10-07T07:00:00Z'); env.poll();
+  assert.equal(row(T1).status, 'Знято'); assert.equal(row('20451556067720').status, 'Знято');
+  assert.equal(row(T2).status, 'Помилка НП');                                                          // справжня помилка лишається
+  const msg = ownerTexts(env).slice(n0).join('\n');
+  assert.ok(!/already printed|не знайшла ТТН/.test(msg), msg);
+  assert.ok(/якась інша помилка/.test(msg), msg);
+});
