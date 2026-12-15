@@ -4845,8 +4845,26 @@ function bot_dsSendVisual_(chatId, thread, pictures, caption) {
   return bot_tg('sendMessage', Object.assign({ text: caption }, base));          // без фото — хоча б текст
 }
 
-function bot_dsSendFile_(chatId, thread, fileId, caption) {
+/**
+ * Файл принта перед подачею: Принт-хаб обрізає прозорі краї і робить ширину 29 см (перед 10 см) при 300 dpi (Юрій, 16.12).
+ * Оригінал на Диску не змінюється. Якщо хаб недоступний — надсилаємо оригінал і пишемо в «Лог».
+ */
+function bot_dsPreparedBlob_(fileId) {
   var blob = DriveApp.getFileById(fileId).getBlob();
+  var name = blob.getName();
+  if (!bot_hubEnabled_() || !/\.png$/i.test(name)) return blob;
+  try {
+    var r = bot_hub('post', '/api/prepare', { drive_id: fileId, name: name, png: Utilities.base64Encode(blob.getBytes()) });
+    if (r.unchanged) return blob;
+    return Utilities.newBlob(Utilities.base64Decode(r.png), 'image/png', name);
+  } catch (e) {
+    bot_log('УВАГА', 'автоподача: файл не оброблено, надіслано оригінал', name + ' · ' + e.message);
+    return blob;
+  }
+}
+
+function bot_dsSendFile_(chatId, thread, fileId, caption) {
+  var blob = bot_dsPreparedBlob_(fileId);
   var payload = { chat_id: String(chatId), caption: caption, document: blob };
   if (thread) payload.message_thread_id = String(thread);
   var resp = UrlFetchApp.fetch('https://api.telegram.org/bot' + bot_token() + '/sendDocument', { method: 'post', payload: payload, muteHttpExceptions: true });
