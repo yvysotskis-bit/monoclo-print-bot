@@ -40,6 +40,7 @@ test('Кепки й графітові речі не подаються; акс�
   assert.equal(B.bot_dsItemInfo(prod('Листівка Monoclo «З Новим роком» (Ялинка)')).kind, 'skip');
   assert.equal(B.bot_dsItemInfo(prod('Індивідуальний магніт | Monoclo Racing')).kind, 'skip');
   assert.equal(B.bot_dsItemInfo(prod('Індивідуальний Принт Monoclo', { sku: 'IND-MC-TS-14' })).kind, 'custom');
+  assert.match(B.bot_dsItemInfo(prod('Худі з принтом — Подарунок барабана - Чорний / L')).reason, /барабана/);
   assert.equal(B.bot_dsItemInfo(prod('Худі індивідуальний MonoClo Без Флісу', { sku: 'noflis03' })).kind, 'custom');
 });
 
@@ -151,4 +152,12 @@ test('Принт-хаб: хаб перемагає «Мапу», рядки бі
     ['', '', '', '', '', '', '', '', '', '', '', '', '', '']
   ]));
   assert.deepEqual(rows, [{ id: 'fileId1', name: 'MONOCLO-1 - x - W.png', folder: 'Принти / F1', width: 3425, height: 4000, size_mb: 1.2 }]);
+});
+
+test('Позиції для журналу хабу: без пакування, з кольором і розміром', () => {
+  const items = J(B.bot_hubDispatchItems({ products: [prod('Футболка Monoclo Anfield - Чорний / XL'), prod('Пакування подарункове')] }));
+  assert.equal(items[0].title, 'Футболка Monoclo Anfield');
+  assert.equal(items[0].color, 'Чорний');
+  assert.equal(items[0].size, 'XL');
+  assert.ok(items.length >= 1);
 });

@@ -4419,6 +4419,7 @@ function bot_dsItemInfo(p) {
   if (BOT_DS_CAP_RE_.test(name)) { res.kind = 'excluded'; res.reason = 'кепка'; return res; }
   if (BOT_DS_SKIP_RE_.test(name)) { res.kind = 'skip'; return res; }
   if (BOT_DS_CUSTOM_RE_.test(name) || BOT_DS_CUSTOM_RE_.test(sku)) { res.kind = 'custom'; return res; }
+  if (/подарунок\s+барабан/i.test(name)) { res.kind = 'unknown'; res.reason = 'подарунок барабана — принт щоразу інший, подайте вручну'; return res; }
 
   var t = sp.title.toLowerCase();
   if (/зіп|zip/.test(t)) { res.kind = 'unknown'; res.reason = 'зіп-худі'; return res; }
@@ -4434,6 +4435,17 @@ function bot_dsItemInfo(p) {
   if (color === 'Графітовий') { res.kind = 'excluded'; res.reason = 'графітовий колір'; return res; }
   res.kind = 'print';
   return res;
+}
+
+/** Позиції замовлення для журналу подач у Принт-хабі: [{title, name, color, size}] без пакування й інших «skip». */
+function bot_hubDispatchItems(order) {
+  var out = [];
+  ((order && order.products) || []).forEach(function (p) {
+    var it = bot_dsItemInfo(p);
+    if (it.kind === 'skip') return;
+    out.push({ title: it.title, name: it.name, color: it.color, size: it.size, qty: it.qty });
+  });
+  return out;
 }
 
 /** KeyCRM віддає фото як «…/file-storage/remote?url=<посилання Shopify>» → беремо пряме посилання. */
@@ -4684,9 +4696,26 @@ function bot_dsDone_() {
   return out;
 }
 
-function bot_dsLog_(orderId, mode, result, no, ttn, details) {
+function bot_dsLog_(orderId, mode, result, no, ttn, details, order) {
   var sh = bot_dsLogSheet_();
   sh.appendRow([bot_fmtDateTime(new Date()), String(orderId), mode, result, no || '', ttn ? "'" + ttn : '', String(details || '').slice(0, 1500)]);
+  if (order && result !== 'пропущено') bot_hubReportDispatch_(order, mode, result, no, ttn, details);
+}
+
+/** Копія запису в Принт-хаб (черга «вручну» й історія подач). Хаб недоступний — подача не зупиняється. */
+function bot_hubReportDispatch_(order, mode, result, no, ttn, details) {
+  if (!bot_hubEnabled_()) return;
+  try {
+    bot_hub('post', '/api/dispatches', { rows: [{ order_id: String(order.id), mode: mode, result: result, nos: String(no || ''), ttn: ttn || '',
+      details: String(details || '').slice(0, 1500), items: bot_hubDispatchItems(order), at: new Date().toISOString() }] });
+  } catch (e) { bot_log('УВАГА', 'Принт-хаб: подачу #' + order.id + ' не записано', e.message); }
+}
+
+/** Замовлення, для яких у хабі натиснули «Спробувати ще раз». */
+function bot_hubRetryOrders_() {
+  if (!bot_hubEnabled_()) return [];
+  try { return (bot_hub('get', '/api/retry').orders || []).map(String); }
+  catch (e) { bot_log('УВАГА', 'Принт-хаб: список повторів недоступний', e.message); return []; }
 }
 
 /** Рядки «Мапи принтів» (колонки — за заголовками). */
@@ -4782,6 +4811,7 @@ function bot_dispatchRun() {
   var orders = bot_dsFetchOrders_(1);
   if (readyId) orders = orders.concat(bot_dsFetchOrders_(readyId));
   var done = bot_dsDone_();
+  bot_hubRetryOrders_().forEach(function (id) { delete done[id + '|' + mode]; });
   var cands = orders.filter(function (o) { return bot_dsTrigger(o, cfg) && !done[o.id + '|' + mode]; });
   if (!cands.length) return 'Нових замовлень для подачі немає.';
 
@@ -4816,15 +4846,17 @@ function bot_dsHandleOrder_(order, mapIdx, mode) {
     }
   }
   if (plan.action === 'manual') {
-    bot_dsLog_(order.id, mode, 'вручну', '', ttn, plan.reason);
-    bot_sendToOwners('✋ Замовлення KeyCRM <b>#' + order.id + '</b> треба подати на друк вручну: ' + bot_esc(plan.reason) + '.');
+    bot_dsLog_(order.id, mode, 'вручну', '', ttn, plan.reason, order);
+    var hubUrl = bot_hubEnabled_() ? bot_prop(BOT_HUB_PROP_URL).replace(/\/+$/, '') + '/queue' : '';
+    bot_sendToOwners('✋ Замовлення KeyCRM <b>#' + order.id + '</b> треба подати на друк вручну: ' + bot_esc(plan.reason) + '.' +
+      (hubUrl ? '\nЧерга в хабі: ' + hubUrl : ''));
     return 'вручну';
   }
 
   if (mode === 'робочий') {
     var existing = bot_readOrders().filter(function (x) { return x.ttn === plan.ttn; });
     if (existing.length) {                                        // менеджер уже подав цю ТТН
-      bot_dsLog_(order.id, mode, 'вже в таблиці', existing[0].no, plan.ttn, 'ТТН уже є в «Замовленнях» (№' + existing[0].no + ')');
+      bot_dsLog_(order.id, mode, 'вже в таблиці', existing[0].no, plan.ttn, 'ТТН уже є в «Замовленнях» (№' + existing[0].no + ')', order);
       return 'вже в таблиці';
     }
   }
@@ -4866,7 +4898,7 @@ function bot_dsPost_(order, plan, mode) {
   } else if (plan.excluded.length) {
     bot_send(chatId, 'ℹ️ Не подано автоматично: ' + bot_esc(plan.excluded.join(', ')));
   }
-  bot_dsLog_(order.id, mode, live ? 'надіслано' : 'тест', live ? nos : '', plan.ttn, details);
+  bot_dsLog_(order.id, mode, live ? 'надіслано' : 'тест', live ? nos : '', plan.ttn, details, order);
   bot_log('ІНФО', 'автоподача #' + order.id, mode + ' · №' + nos + ' · файлів ' + sentFiles);
   return (live ? 'надіслано №' : 'тест №') + nos;
 }
