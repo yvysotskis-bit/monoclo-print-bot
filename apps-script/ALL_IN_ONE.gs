@@ -1385,6 +1385,7 @@ function bot_poll() {
     }
     if (Date.now() - started < 120000) {
       try { bot_dispatchTick(); } catch (e) { bot_log('ПОМИЛКА', 'автоподача', e.message); }
+      try { bot_hubSalesTick(); } catch (e) { bot_log('ПОМИЛКА', 'продажі для хабу', e.message); }
     }
   } finally {
     bot_delProp(BOT_PROP.POLL_LOCK_TS);
@@ -4437,6 +4438,23 @@ function bot_dsItemInfo(p) {
   return res;
 }
 
+/**
+ * Продажі за назвами товарів Shopify з замовлень KeyCRM: [{title, n}] (n = штук), лише вказані джерела, без «skip»-позицій.
+ */
+function bot_hubSalesRows(orders, sources) {
+  var acc = {}, src = {};
+  (sources || []).forEach(function (s) { src[String(s)] = true; });
+  (orders || []).forEach(function (o) {
+    if (sources && sources.length && !src[String(o.source_id)]) return;
+    ((o && o.products) || []).forEach(function (p) {
+      var it = bot_dsItemInfo(p);
+      if (it.kind === 'skip' || !it.title) return;
+      acc[it.title] = (acc[it.title] || 0) + it.qty;
+    });
+  });
+  return Object.keys(acc).map(function (t) { return { title: t, n: acc[t] }; });
+}
+
 /** Позиції замовлення для журналу подач у Принт-хабі: [{title, name, color, size}] без пакування й інших «skip». */
 function bot_hubDispatchItems(order) {
   var out = [];
@@ -4726,11 +4744,12 @@ function bot_dsReadMap_() {
   var h = vals[0].map(function (x) { return bot_trim(x).toLowerCase(); });
   function col(prefix) { for (var i = 0; i < h.length; i++) if (h[i].indexOf(prefix) === 0) return i; return -1; }
   var c = { print: col('принт (як у чаті)'), product: col('товар shopify'), check: col('перевірка'), placement: col('розміщення'),
-    notes: col('позначки'), others: col('інші товари'), ids: col('id файлів') };
+    notes: col('позначки'), others: col('інші товари'), ids: col('id файлів'), rank: col('№'), subs: col('подач за 3') };
   ['print', 'product', 'check', 'ids'].forEach(function (k) { if (c[k] < 0) throw new Error('У «' + BOT_DS_MAP_SHEET + '» немає колонки для «' + k + '»'); });
   return vals.slice(1).map(function (r) {
     return { print: r[c.print], product: r[c.product], check: r[c.check], placement: c.placement >= 0 ? r[c.placement] : '',
-      notes: c.notes >= 0 ? r[c.notes] : '', others: c.others >= 0 ? r[c.others] : '', ids: bot_dsIds(r[c.ids]) };
+      notes: c.notes >= 0 ? r[c.notes] : '', others: c.others >= 0 ? r[c.others] : '', ids: bot_dsIds(r[c.ids]),
+      rank: c.rank >= 0 ? Number(r[c.rank]) || 0 : 0, subs: c.subs >= 0 ? Number(r[c.subs]) || 0 : 0 };
   });
 }
 
@@ -5064,13 +5083,47 @@ function bot_menuHubSync() {
   try {
     var files = bot_hubPushLibrary();
     var map = bot_dsReadMap_().map(function (r) {
-      return { print: r.print, product: r.product, check: r.check, placement: r.placement, notes: r.notes, others: r.others, ids: (r.ids || []).join(', ') };
+      return { print: r.print, product: r.product, check: r.check, placement: r.placement, notes: r.notes, others: r.others, ids: (r.ids || []).join(', '),
+        rank: r.rank, subs: r.subs };
     });
+    var sales = 0;
+    try { sales = bot_hubPushSales(); } catch (e) { bot_log('УВАГА', 'Принт-хаб: продажі не надіслано', e.message); }
     var res = bot_hub('post', '/api/import-map', { rows: map }).result || {};
-    bot_alert_('Готово', 'Файлів надіслано: ' + files + '.\nЗ «Мапи»: нових принтів ' + (res.prints || 0) + ', прив\'язано товарів ' + (res.products || 0) + '.' +
+    bot_alert_('Готово', 'Файлів надіслано: ' + files + '. Товарів з продажами: ' + sales + '.\nЗ «Мапи»: нових принтів ' + (res.prints || 0) + ', прив\'язано товарів ' + (res.products || 0) + '.' +
       ((res.skipped || []).length ? '\nПропущено ' + res.skipped.length + ' (див. «Лог»).' : ''));
     if ((res.skipped || []).length) bot_log('УВАГА', 'Принт-хаб: пропущені рядки «Мапи»', res.skipped.slice(0, 40).join(' · '));
   } catch (e) { bot_alert_('Не вийшло', e.message); }
+}
+
+// ---------- продажі для сортування «Без принта» ----------
+
+var BOT_HUB_SALES_DAYS = 30;
+
+/** Замовлення KeyCRM за останні N днів (від новіших, поки не старші за межу) → продажі за назвами → хаб. Повертає кількість товарів. */
+function bot_hubPushSales() {
+  var since = Date.now() - BOT_HUB_SALES_DAYS * 864e5, orders = [];
+  for (var page = 1; page <= 60; page++) {
+    var r = bot_kc('get', '/order?limit=50&sort=-id&include=products.offer&page=' + page);
+    var data = (r && r.data) || [];
+    var stop = !data.length;
+    data.forEach(function (o) { if (Date.parse(String(o.created_at).replace(' ', 'T').replace(/\.\d+Z?$/, 'Z')) >= since) orders.push(o); else stop = true; });
+    if (stop) break;
+  }
+  var sources = String(bot_setting('SALES_SOURCES', '212,216,198')).split(/[,\s;]+/).filter(Boolean);
+  var rows = bot_hubSalesRows(orders, sources);
+  bot_hub('post', '/api/sales', { rows: rows, days: BOT_HUB_SALES_DAYS });
+  bot_log('ІНФО', 'Принт-хаб: продажі надіслано', orders.length + ' замовлень, ' + rows.length + ' товарів');
+  return rows.length;
+}
+
+/** З тригера щохвилини: раз на добу після 04:00 за Києвом. */
+function bot_hubSalesTick() {
+  if (!bot_hubEnabled_() || !bot_prop(BOT_DS_PROP_KEY)) return;
+  var p = bot_kyivParts(new Date());
+  var day = p.y + '-' + p.m + '-' + p.d;
+  if (p.h < 4 || bot_prop('HUB_SALES_DAY') === day) return;
+  bot_setProp('HUB_SALES_DAY', day);
+  try { bot_hubPushSales(); } catch (e) { bot_log('УВАГА', 'Принт-хаб: продажі не надіслано', e.message); }
 }
 
 

@@ -98,11 +98,12 @@ function bot_dsReadMap_() {
   var h = vals[0].map(function (x) { return bot_trim(x).toLowerCase(); });
   function col(prefix) { for (var i = 0; i < h.length; i++) if (h[i].indexOf(prefix) === 0) return i; return -1; }
   var c = { print: col('принт (як у чаті)'), product: col('товар shopify'), check: col('перевірка'), placement: col('розміщення'),
-    notes: col('позначки'), others: col('інші товари'), ids: col('id файлів') };
+    notes: col('позначки'), others: col('інші товари'), ids: col('id файлів'), rank: col('№'), subs: col('подач за 3') };
   ['print', 'product', 'check', 'ids'].forEach(function (k) { if (c[k] < 0) throw new Error('У «' + BOT_DS_MAP_SHEET + '» немає колонки для «' + k + '»'); });
   return vals.slice(1).map(function (r) {
     return { print: r[c.print], product: r[c.product], check: r[c.check], placement: c.placement >= 0 ? r[c.placement] : '',
-      notes: c.notes >= 0 ? r[c.notes] : '', others: c.others >= 0 ? r[c.others] : '', ids: bot_dsIds(r[c.ids]) };
+      notes: c.notes >= 0 ? r[c.notes] : '', others: c.others >= 0 ? r[c.others] : '', ids: bot_dsIds(r[c.ids]),
+      rank: c.rank >= 0 ? Number(r[c.rank]) || 0 : 0, subs: c.subs >= 0 ? Number(r[c.subs]) || 0 : 0 };
   });
 }
 

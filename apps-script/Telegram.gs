@@ -247,6 +247,7 @@ function bot_poll() {
     }
     if (Date.now() - started < 120000) {
       try { bot_dispatchTick(); } catch (e) { bot_log('ПОМИЛКА', 'автоподача', e.message); }
+      try { bot_hubSalesTick(); } catch (e) { bot_log('ПОМИЛКА', 'продажі для хабу', e.message); }
     }
   } finally {
     bot_delProp(BOT_PROP.POLL_LOCK_TS);
