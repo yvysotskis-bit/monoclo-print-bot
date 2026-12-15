@@ -4455,13 +4455,13 @@ function bot_hubSalesRows(orders, sources) {
   return Object.keys(acc).map(function (t) { return { title: t, n: acc[t] }; });
 }
 
-/** Позиції замовлення для журналу подач у Принт-хабі: [{title, name, color, size}] без пакування й інших «skip». */
+/** Позиції замовлення для журналу подач у Принт-хабі: [{title, name, color, size, qty, kind}] без пакування й інших «skip». */
 function bot_hubDispatchItems(order) {
   var out = [];
   ((order && order.products) || []).forEach(function (p) {
     var it = bot_dsItemInfo(p);
     if (it.kind === 'skip') return;
-    out.push({ title: it.title, name: it.name, color: it.color, size: it.size, qty: it.qty });
+    out.push({ title: it.title, name: it.name, color: it.color, size: it.size, qty: it.qty, kind: it.kind });
   });
   return out;
 }
@@ -4736,6 +4736,38 @@ function bot_hubRetryOrders_() {
   catch (e) { bot_log('УВАГА', 'Принт-хаб: список повторів недоступний', e.message); return []; }
 }
 
+/** Замовлення, для яких у хабі натиснули «Подати в групу». */
+function bot_hubSubmitOrders_() {
+  if (!bot_hubEnabled_()) return [];
+  try { return (bot_hub('get', '/api/submit').orders || []).map(String); }
+  catch (e) { bot_log('УВАГА', 'Принт-хаб: список подач недоступний', e.message); return []; }
+}
+
+/**
+ * Кнопка «Подати в групу» в хабі = згода людини на це замовлення: подаємо в робочому режимі незалежно від DISPATCH_MODE
+ * і годин подачі. Захист від дубля той самий, що в автоподачі: ТТН уже в «Замовленнях» → «вже в таблиці».
+ * Будь-який результат повертаємо в хаб (він знімає запит), інакше бот пробував би щохвилини.
+ */
+function bot_dsSubmitFromHub_() {
+  if (!bot_prop(BOT_DS_PROP_KEY)) return;
+  var ids = bot_hubSubmitOrders_();
+  if (!ids.length) return;
+  var mapIdx = bot_dsReadMapIndex_();
+  ids.slice(0, BOT_DS_MAX_PER_RUN).forEach(function (id) {
+    var order = null;
+    try {
+      order = bot_kc('get', '/order/' + encodeURIComponent(id) + '?include=products.offer,tags,shipping');
+      var res = bot_dsHandleOrder_(order, mapIdx, 'робочий');
+      if (res === 'пропущено') bot_hubReportDispatch_(order, 'робочий', 'пропущено', '', bot_dsTtn(order), 'друкувати нічого');
+      bot_log('ІНФО', 'подача з Принт-хабу #' + id, res);
+    } catch (e) {
+      bot_log('ПОМИЛКА', 'подача з Принт-хабу #' + id, e.message);
+      bot_hubReportDispatch_(order || { id: id, products: [] }, 'робочий', 'вручну', '', order ? bot_dsTtn(order) : '', 'не вдалося подати з хабу: ' + e.message);
+      bot_sendToOwners('⚠️ Замовлення <b>#' + bot_esc(id) + '</b> з Принт-хабу не подано: ' + bot_esc(e.message));
+    }
+  });
+}
+
 /** Рядки «Мапи принтів» (колонки — за заголовками). */
 function bot_dsReadMap_() {
   var sh = bot_ss().getSheetByName(BOT_DS_MAP_SHEET);
@@ -4804,8 +4836,9 @@ function bot_dsMode_() {
   return 'вимкнено';
 }
 
-/** Викликається з тригера щохвилини; сама працює раз на 5 хв. */
+/** Викликається з тригера щохвилини; сама працює раз на 5 хв. Подачі, замовлені кнопкою в хабі, — щохвилини й у будь-якому режимі. */
 function bot_dispatchTick() {
+  try { bot_dsSubmitFromHub_(); } catch (e) { bot_log('ПОМИЛКА', 'подача з Принт-хабу', e.message); }
   if (bot_dsMode_() === 'вимкнено' || !bot_prop(BOT_DS_PROP_KEY)) return;
   if (Date.now() - Number(bot_prop(BOT_DS_PROP_LAST) || 0) < 5 * 60000) return;
   bot_setProp(BOT_DS_PROP_LAST, Date.now());
