@@ -114,9 +114,30 @@ function bot_hubDispatchItems(order) {
   ((order && order.products) || []).forEach(function (p) {
     var it = bot_dsItemInfo(p);
     if (it.kind === 'skip') return;
-    out.push({ title: it.title, name: it.name, color: it.color, size: it.size, qty: it.qty, kind: it.kind });
+    var row = { title: it.title, name: it.name, color: it.color, size: it.size, qty: it.qty, kind: it.kind };
+    if (p && p._colorFrom) row.color_from = p._colorFrom;
+    out.push(row);
   });
   return out;
+}
+
+/**
+ * Заміна кольору з Принт-хабу («графітову як сіру»): [{name, color}] за повною назвою позиції.
+ * Колір записуємо властивістю color (вона важливіша за варіант у назві), старий — у _colorFrom для звіту в хаб.
+ * KeyCRM не змінюється: правимо лише копію замовлення в пам'яті.
+ */
+function bot_dsApplyOverrides(order, overrides) {
+  if (!order || !overrides || !overrides.length) return order;
+  (order.products || []).forEach(function (p) {
+    var name = bot_trim(p && p.name);
+    var ov = overrides.filter(function (o) { return o && bot_trim(o.name) === name && o.color; })[0];
+    if (!ov) return;
+    var before = bot_dsItemInfo(p).color;
+    if (before === ov.color) return;
+    p.properties = [].concat(p.properties || [], [{ name: 'color', value: ov.color }]);
+    p._colorFrom = before || '?';
+  });
+  return order;
 }
 
 /** KeyCRM віддає фото як «…/file-storage/remote?url=<посилання Shopify>» → беремо пряме посилання. */

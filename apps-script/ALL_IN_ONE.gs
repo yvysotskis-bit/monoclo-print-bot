@@ -4481,9 +4481,30 @@ function bot_hubDispatchItems(order) {
   ((order && order.products) || []).forEach(function (p) {
     var it = bot_dsItemInfo(p);
     if (it.kind === 'skip') return;
-    out.push({ title: it.title, name: it.name, color: it.color, size: it.size, qty: it.qty, kind: it.kind });
+    var row = { title: it.title, name: it.name, color: it.color, size: it.size, qty: it.qty, kind: it.kind };
+    if (p && p._colorFrom) row.color_from = p._colorFrom;
+    out.push(row);
   });
   return out;
+}
+
+/**
+ * Заміна кольору з Принт-хабу («графітову як сіру»): [{name, color}] за повною назвою позиції.
+ * Колір записуємо властивістю color (вона важливіша за варіант у назві), старий — у _colorFrom для звіту в хаб.
+ * KeyCRM не змінюється: правимо лише копію замовлення в пам'яті.
+ */
+function bot_dsApplyOverrides(order, overrides) {
+  if (!order || !overrides || !overrides.length) return order;
+  (order.products || []).forEach(function (p) {
+    var name = bot_trim(p && p.name);
+    var ov = overrides.filter(function (o) { return o && bot_trim(o.name) === name && o.color; })[0];
+    if (!ov) return;
+    var before = bot_dsItemInfo(p).color;
+    if (before === ov.color) return;
+    p.properties = [].concat(p.properties || [], [{ name: 'color', value: ov.color }]);
+    p._colorFrom = before || '?';
+  });
+  return order;
 }
 
 /** KeyCRM віддає фото як «…/file-storage/remote?url=<посилання Shopify>» → беремо пряме посилання. */
@@ -4785,11 +4806,44 @@ function bot_hubRetryOrders_() {
   catch (e) { bot_log('УВАГА', 'Принт-хаб: список повторів недоступний', e.message); return []; }
 }
 
-/** Замовлення, для яких у хабі натиснули «Подати в групу». */
-function bot_hubSubmitOrders_() {
-  if (!bot_hubEnabled_()) return [];
-  try { return (bot_hub('get', '/api/submit').orders || []).map(String); }
-  catch (e) { bot_log('УВАГА', 'Принт-хаб: список подач недоступний', e.message); return []; }
+/** Замовлення, для яких у хабі натиснули «Подати в групу»: {orders:[id], overrides:{id:[{name,color}]}}. */
+function bot_hubSubmitOrders_() { return bot_hubOrderList_('/api/submit', 'подач'); }
+/** Замовлення, для яких у хабі натиснули «Підготувати» (сторінка «Замовлення»). */
+function bot_hubPrepareOrders_() { return bot_hubOrderList_('/api/prepare-orders', 'підготовки'); }
+function bot_hubOrderList_(path, what) {
+  var empty = { orders: [], overrides: {} };
+  if (!bot_hubEnabled_()) return empty;
+  try { var r = bot_hub('get', path); return { orders: (r.orders || []).map(String), overrides: r.overrides || {} }; }
+  catch (e) { bot_log('УВАГА', 'Принт-хаб: список ' + what + ' недоступний', e.message); return empty; }
+}
+
+/** Замовлення з KeyCRM з урахуванням заміни кольору з хабу. */
+function bot_dsHubOrder_(id, overrides) {
+  var order = bot_kc('get', '/order/' + encodeURIComponent(id) + '?include=products.offer,tags,shipping');
+  return bot_dsApplyOverrides(order, overrides && overrides[String(id)]);
+}
+
+/**
+ * «Підготувати» в хабі: бот бере замовлення з KeyCRM і готує його в тестовому режимі (вам в особисті + «Готові до подачі»).
+ * У групу нічого не йде. Будь-який результат повертаємо в хаб (і «пропущено» — щоб на сторінці замовлення було видно позиції).
+ */
+function bot_dsPrepareFromHub_() {
+  if (!bot_prop(BOT_DS_PROP_KEY)) return;
+  var req = bot_hubPrepareOrders_();
+  if (!req.orders.length) return;
+  var mapIdx = bot_dsReadMapIndex_();
+  req.orders.slice(0, BOT_DS_MAX_PER_RUN).forEach(function (id) {
+    var order = null;
+    try {
+      order = bot_dsHubOrder_(id, req.overrides);
+      var res = bot_dsHandleOrder_(order, mapIdx, 'тест');
+      if (res === 'пропущено') bot_hubReportDispatch_(order, 'тест', 'пропущено', '', bot_dsTtn(order), bot_dsPlan(order, mapIdx).reason || 'друкувати нічого');
+      bot_log('ІНФО', 'підготовка з Принт-хабу #' + id, res);
+    } catch (e) {
+      bot_log('ПОМИЛКА', 'підготовка з Принт-хабу #' + id, e.message);
+      bot_hubReportDispatch_(order || { id: id, products: [] }, 'тест', 'вручну', '', order ? bot_dsTtn(order) : '', 'не вдалося підготувати: ' + e.message);
+    }
+  });
 }
 
 /**
@@ -4799,13 +4853,13 @@ function bot_hubSubmitOrders_() {
  */
 function bot_dsSubmitFromHub_() {
   if (!bot_prop(BOT_DS_PROP_KEY)) return;
-  var ids = bot_hubSubmitOrders_();
-  if (!ids.length) return;
+  var req = bot_hubSubmitOrders_();
+  if (!req.orders.length) return;
   var mapIdx = bot_dsReadMapIndex_();
-  ids.slice(0, BOT_DS_MAX_PER_RUN).forEach(function (id) {
+  req.orders.slice(0, BOT_DS_MAX_PER_RUN).forEach(function (id) {
     var order = null;
     try {
-      order = bot_kc('get', '/order/' + encodeURIComponent(id) + '?include=products.offer,tags,shipping');
+      order = bot_dsHubOrder_(id, req.overrides);
       var res = bot_dsHandleOrder_(order, mapIdx, 'робочий');
       if (res === 'пропущено') bot_hubReportDispatch_(order, 'робочий', 'пропущено', '', bot_dsTtn(order), 'друкувати нічого');
       bot_log('ІНФО', 'подача з Принт-хабу #' + id, res);
@@ -4906,6 +4960,7 @@ function bot_dsMode_() {
 /** Викликається з тригера щохвилини; сама працює раз на 5 хв. Подачі, замовлені кнопкою в хабі, — щохвилини й у будь-якому режимі. */
 function bot_dispatchTick() {
   try { bot_dsSubmitFromHub_(); } catch (e) { bot_log('ПОМИЛКА', 'подача з Принт-хабу', e.message); }
+  try { bot_dsPrepareFromHub_(); } catch (e) { bot_log('ПОМИЛКА', 'підготовка з Принт-хабу', e.message); }
   if (bot_dsMode_() === 'вимкнено' || !bot_prop(BOT_DS_PROP_KEY)) return;
   if (Date.now() - Number(bot_prop(BOT_DS_PROP_LAST) || 0) < 5 * 60000) return;
   bot_setProp(BOT_DS_PROP_LAST, Date.now());

@@ -253,3 +253,48 @@ test('Робочий режим: два однакові худі — два ф�
   assert.equal(group.filter(s => s.method === 'sendMediaGroup').length, 2, 'фото на кожну річ');
   assert.deepEqual(group.filter(s => s.method === 'sendDocument').map(s => s.document + ' · ' + s.caption), ['F1-TREE-w.png · 3401, 3402 · на чорну річ']);
 });
+
+test('Принт-хаб: «Підготувати» і заміна кольору (графітова як сіра) — тест власнику, у хаб із color_from', () => {
+  const env = setup();
+  env.props.HUB_URL = 'https://hub.test/'; env.props.HUB_KEY = 'k';
+  const calls = []; let prep = ['47040'], submit = [];
+  const ov = { '47040': [{ name: 'Футболка Monoclo Formula 1 Christmas Tree - Графітовий / M', color: 'Сірий' }] };
+  env.ctx.bot_hub = (method, path, body) => {
+    calls.push({ method, path, body });
+    if (path === '/api/map') return { ok: true, rows: [] };
+    if (path === '/api/prepare-orders') return { ok: true, orders: prep, overrides: ov };
+    if (path === '/api/submit') return { ok: true, orders: submit, overrides: ov };
+    if (path === '/api/retry') return { ok: true, orders: [] };
+    return { ok: true, saved: 1 };
+  };
+  const kc = env.state.keycrm;
+  env.state.keycrm = (method, path, body) => {
+    const m = method === 'get' && path.match(/^\/order\/(\d+)\?/);
+    if (m) { const o = env.kc.orders.find(x => x.id === Number(m[1])); return o ? JSON.parse(JSON.stringify(o)) : { __code: 404, message: 'not found' }; }
+    return kc(method, path, body);
+  };
+  env.ctx.bot_dsSetMode_('вимкнено');
+  env.kc.orders.push(order(47040, [P('Футболка Monoclo Formula 1 Christmas Tree - Графітовий / M')]));
+  env.ctx.bot_dispatchTick();
+  const owner = env.tg.sent.filter(s => String(s.chat_id) === String(OWNER));
+  assert.ok(owner.some(s => /Футболка сіра/.test(s.caption || '')), 'тест власнику як сіра');
+  assert.deepEqual(owner.filter(s => s.method === 'sendDocument').map(s => s.document), ['F1-TREE-B.png'], 'файл B для сірої');
+  assert.equal(env.tg.sent.filter(s => String(s.chat_id) === String(GROUP)).length, 0, 'у групу нічого');
+  const rep = calls.filter(c => c.path === '/api/dispatches').map(c => c.body.rows[0]);
+  assert.deepEqual(rep.map(r => [r.order_id, r.mode, r.result]), [['47040', 'тест', 'тест']]);
+  assert.equal(rep[0].items[0].color, 'Сірий');
+  assert.equal(rep[0].items[0].color_from, 'Графітовий');
+  assert.ok(env.kc.orders[0].products[0].properties === undefined || !env.kc.orders[0].products[0].properties.some(p => p.name === 'color'), 'KeyCRM-копія не змінена');
+  // без заміни графітова → «пропущено» теж іде в хаб з позиціями
+  prep = ['47041']; calls.length = 0;
+  env.kc.orders.push(order(47041, [P('Футболка Monoclo Formula 1 Christmas Tree - Графітовий / L')]));
+  env.ctx.bot_dispatchTick();
+  const r2 = calls.filter(c => c.path === '/api/dispatches').map(c => c.body.rows[0]);
+  assert.deepEqual(r2.map(r => [r.order_id, r.result]), [['47041', 'пропущено']]);
+  assert.equal(r2[0].items[0].color, 'Графітовий');
+  // «Подати в групу» з тією ж заміною
+  prep = []; submit = ['47040'];
+  env.ctx.bot_dispatchTick();
+  const group = env.tg.sent.filter(s => String(s.chat_id) === String(GROUP));
+  assert.ok(group.some(s => /Футболка сіра/.test(s.caption || '')));
+});
