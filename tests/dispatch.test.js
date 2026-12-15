@@ -69,7 +69,7 @@ test('Вибір файлів під колір речі (W — для чорн�
   assert.deepEqual(pick(F('glases.png'), 'Білий'), ['glases.png']);
   // є лише W-файл, а річ біла → вручну
   assert.match(pick(F('IDEAL-RB-W.png'), 'Білий'), /немає файлу для білої/);
-  assert.deepEqual(pick(F('IDEAL-RB-W.png', 'IDEAL-RB-B.png'), 'Сірий'), ['IDEAL-RB-W.png']);   // сіре = як чорне (W)
+  assert.deepEqual(pick(F('IDEAL-RB-W.png', 'IDEAL-RB-B.png'), 'Сірий'), ['IDEAL-RB-B.png']);   // сіре = файл B
   assert.match(pick(F('IDEAL-RB-W.png'), 'Хакі'), /немає правила/);
 });
 
