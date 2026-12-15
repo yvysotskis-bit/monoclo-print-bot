@@ -120,8 +120,8 @@ function bot_dsInk(fileName) {
 
 /** Колір речі → потрібна фарба файлу. '' — колір, для якого правила немає (подаємо вручну). */
 function bot_dsWantInk(color) {
-  if (color === 'Чорний' || color === 'Сірий') return 'W';            // сіре — як чорне (Юрій, 15.12)
-  if (color === 'Білий') return 'B';
+  if (color === 'Чорний') return 'W';
+  if (color === 'Білий' || color === 'Сірий') return 'B';             // сіре — файл B (Юрій, 15.12)
   return '';
 }
 
@@ -144,7 +144,7 @@ function bot_dsPickFiles(files, color) {
   var hasMarked = info.some(function (f) { return f.ink; });
   var out = info.filter(function (f) { return f.ink === want || !f.ink; });
   if (hasMarked && !out.some(function (f) { return f.ink === want; })) {
-    return { error: 'немає файлу для ' + (want === 'W' ? 'чорної/сірої' : 'білої') + ' речі' };
+    return { error: 'немає файлу для ' + (want === 'W' ? 'чорної' : 'білої/сірої') + ' речі' };
   }
   if (!out.length) return { error: 'немає файлів принта' };
   var seen = {};
