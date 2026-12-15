@@ -212,8 +212,9 @@ test('Робочий режим: листівка в тому ж підписі 
   env.kc.orders.push(order(47030, [P('Футболка Monoclo Formula 1 Christmas Tree - Чорний / L'), P('Листівка Monoclo «З Новим роком» (Ялинка)')]));
   assert.match(env.ctx.bot_dispatchRun(), /#47030: надіслано №3401, 3402/);
   const group = env.tg.sent.filter(s => String(s.chat_id) === String(GROUP));
-  const photo = group.find(s => s.method === 'sendPhoto' || s.method === 'sendMediaGroup');
-  assert.match(photo.caption, /3401\. Принт F1 TREE\nФутболка чорна\nL\nПринт позаду\n\n3402\. Листівка Ялинка\n\n20451618187030/);
+  const media = group.filter(s => s.method === 'sendMediaGroup');
+  assert.equal(media.length, 2, 'фото футболки й фото листівки одним альбомом');
+  assert.match(media[0].caption, /3401\. Принт F1 TREE\nФутболка чорна\nL\nПринт позаду\n\n3402\. Листівка Ялинка\n\n20451618187030/);
   assert.deepEqual(group.filter(s => s.method === 'sendDocument').map(s => s.document), ['F1-TREE-w.png']);
   const rows = env.ctx.bot_readOrders().filter(o => o.ttn === '20451618187030');
   assert.deepEqual(JSON.parse(JSON.stringify(rows.map(o => [o.no, o.type]))), [[3401, 'Футболка'], [3402, 'Листівка']]);
