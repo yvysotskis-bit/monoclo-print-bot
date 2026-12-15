@@ -161,3 +161,14 @@ test('Позиції для журналу хабу: без пакування, 
   assert.equal(items[0].size, 'XL');
   assert.ok(items.length >= 1);
 });
+
+test('Продажі для хабу: штуки за назвами Shopify, лише свої джерела', () => {
+  const rows = J(B.bot_hubSalesRows([
+    { source_id: 212, products: [prod('Футболка Monoclo Anfield - Чорний / XL', { quantity: 2 }), prod('Худі Monoclo Anfield - Білий / M / Фліс (утеплений)')] },
+    { source_id: 216, products: [prod('Футболка Monoclo Anfield - Білий / S')] },
+    { source_id: 166, products: [prod('Футболка Monoclo Anfield - Білий / S')] }
+  ], ['212', '216']));
+  const m = Object.fromEntries(rows.map((r) => [r.title, r.n]));
+  assert.equal(m['Футболка Monoclo Anfield'], 3);
+  assert.equal(m['Худі Monoclo Anfield'], 1);
+});

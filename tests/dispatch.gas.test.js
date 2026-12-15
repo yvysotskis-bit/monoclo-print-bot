@@ -161,3 +161,26 @@ test('Принт-хаб: подачі й «вручну» записуються
   env.kc.orders.push(order(47012, [P('Футболка Monoclo Formula 1 Christmas Tree - Білий / S')]));
   assert.match(env.ctx.bot_dispatchRun(), /#47012: тест/);
 });
+
+test('Принт-хаб: продажі за 30 днів раз на добу', () => {
+  const env = setup();
+  env.props.HUB_URL = 'https://hub.test/'; env.props.HUB_KEY = 'k';
+  const sent = [];
+  env.ctx.bot_hub = (method, path, body) => { sent.push({ path, body }); return { ok: true }; };
+  const now = Date.parse('2026-10-07T07:00:00Z');
+  const iso = (d) => new Date(now - d * 864e5).toISOString().replace('Z', '000Z');
+  env.state.keycrm = (method, path) => {
+    const page = Number((path.match(/page=(\d+)/) || [])[1]);
+    if (page === 1) return { data: [order(1, [P('Футболка Monoclo Formula 1 Christmas Tree - Чорний / L', 2)], { created_at: iso(1) }), order(2, [P('Футболка Monoclo Formula 1 Christmas Tree - Білий / S')], { created_at: iso(10) })] };
+    if (page === 2) return { data: [order(3, [P('Футболка Monoclo Formula 1 Christmas Tree - Білий / S')], { created_at: iso(40) })] };
+    return { data: [] };
+  };
+  env.ctx.bot_hubSalesTick();
+  const s = sent.find((x) => x.path === '/api/sales');
+  assert.ok(s, 'надіслано');
+  assert.deepEqual(J2(s.body.rows), [{ title: 'Футболка Monoclo Formula 1 Christmas Tree', n: 3 }]);
+  sent.length = 0;
+  env.ctx.bot_hubSalesTick();
+  assert.equal(sent.length, 0, 'вдруге за день не надсилаємо');
+});
+function J2(x) { return JSON.parse(JSON.stringify(x)); }

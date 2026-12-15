@@ -71,6 +71,23 @@ function bot_dsItemInfo(p) {
   return res;
 }
 
+/**
+ * Продажі за назвами товарів Shopify з замовлень KeyCRM: [{title, n}] (n = штук), лише вказані джерела, без «skip»-позицій.
+ */
+function bot_hubSalesRows(orders, sources) {
+  var acc = {}, src = {};
+  (sources || []).forEach(function (s) { src[String(s)] = true; });
+  (orders || []).forEach(function (o) {
+    if (sources && sources.length && !src[String(o.source_id)]) return;
+    ((o && o.products) || []).forEach(function (p) {
+      var it = bot_dsItemInfo(p);
+      if (it.kind === 'skip' || !it.title) return;
+      acc[it.title] = (acc[it.title] || 0) + it.qty;
+    });
+  });
+  return Object.keys(acc).map(function (t) { return { title: t, n: acc[t] }; });
+}
+
 /** Позиції замовлення для журналу подач у Принт-хабі: [{title, name, color, size}] без пакування й інших «skip». */
 function bot_hubDispatchItems(order) {
   var out = [];
