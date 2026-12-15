@@ -36,8 +36,9 @@ test('Кепки й графітові речі не подаються; акс�
   assert.equal(B.bot_dsItemInfo(prod('Кепка з вишивкою Monoclo F1')).kind, 'excluded');
   assert.equal(B.bot_dsItemInfo(prod('Футболка Monoclo Formula 1 Happy Holidays Drivers - Графітовий / S')).kind, 'excluded');
   assert.equal(B.bot_dsItemInfo(prod('Худі Monoclo F1 Happy Holidays - Графітовий / M / Фліс (утеплений)')).kind, 'excluded');
-  assert.equal(B.bot_dsItemInfo(prod('Стікерпак Monoclo «Для водія» — Подарунок барабана')).kind, 'skip');
-  assert.equal(B.bot_dsItemInfo(prod('Листівка Monoclo «З Новим роком» (Ялинка)')).kind, 'skip');
+  assert.equal(B.bot_dsItemInfo(prod('Стікерпак Monoclo «Для водія» — Подарунок барабана')).kind, 'extra');
+  assert.equal(B.bot_dsItemInfo(prod('Листівка Monoclo «З Новим роком» (Ялинка)')).kind, 'extra');
+  assert.equal(B.bot_dsItemInfo(prod('Подарункова коробка Monoclo')).kind, 'skip');
   assert.equal(B.bot_dsItemInfo(prod('Індивідуальний магніт | Monoclo Racing')).kind, 'skip');
   assert.equal(B.bot_dsItemInfo(prod('Індивідуальний Принт Monoclo', { sku: 'IND-MC-TS-14' })).kind, 'custom');
   assert.match(B.bot_dsItemInfo(prod('Худі з принтом — Подарунок барабана - Чорний / L')).reason, /барабана/);
@@ -100,7 +101,8 @@ test('Рішення по замовленню: подати / пропусти�
 
   let p = J(B.bot_dsPlan(order([prod('Футболка Monoclo Formula 1 Christmas Tree - Чорний / L'), prod('Кепка Washed Grey'),
     prod('Стікерпак Monoclo «Для водія»')]), idx));
-  assert.equal(p.action, 'post'); assert.equal(p.items.length, 1); assert.equal(p.urgent, false);
+  assert.equal(p.action, 'post'); assert.equal(p.items.length, 2); assert.equal(p.urgent, false);
+  assert.equal(p.items[1].extra, true, 'стікерпак іде в ту саму посилку, після принта');
   assert.deepEqual(p.excluded, ['Кепка Washed Grey (кепка)']);
 
   p = J(B.bot_dsPlan(order([prod('Футболка Monoclo Formula 1 Christmas Tree - Чорний / L', { quantity: 2 })], { tags: [{ name: '😈 ПРІОРІТЕТ 😈' }] }), idx));
@@ -171,4 +173,31 @@ test('Продажі для хабу: штуки за назвами Shopify, л
   const m = Object.fromEntries(rows.map((r) => [r.title, r.n]));
   assert.equal(m['Футболка Monoclo Anfield'], 3);
   assert.equal(m['Худі Monoclo Anfield'], 1);
+});
+
+test('Супутні речі (стікерпак, листівка, шкарпетки): підпис як у менеджера, розбір таблицею без зауважень', () => {
+  const cases = [
+    ['Стікерпак Monoclo «Для водія» — Подарунок барабана', 'Стікерпак Для водія', 'Стікерпак'],
+    ['Листівка Monoclo «З Новим роком» (Ялинка)', 'Листівка Ялинка', 'Листівка'],
+    ['Листівка PIT PASS 2027 — Подарунок барабана', 'Листівка PIT PASS 2027', 'Листівка'],
+    ['Листівка Monoclo PIT PASS 2027 — Подарунок', 'Листівка PIT PASS 2027', 'Листівка'],
+    ['Шкарпетки Monoclo — Подарунок - Новорічні темно-сині', 'Шкарпетки новорічні темно-сині', 'Шкарпетки новорічні']
+  ];
+  for (const [name, label, type] of cases) {
+    const it = B.bot_dsItemInfo(prod(name));
+    assert.equal(it.kind, 'extra', name); assert.equal(it.label, label, name);
+    const lines = B.bot_dsExtraLines(3500, it);
+    const r = J(B.bot_parseOrderMessage(B.bot_dsCaption([lines], '20451618470900', false)))[0];
+    assert.equal(r.type, type, name); assert.deepEqual(r.issues, [], name);
+  }
+  assert.equal(B.bot_dsExtraLabel('Футболка Monoclo NAVI'), '');
+});
+
+test('Замовлення лише із супутніх речей подається; з кепкою — ні (кепку подаєте самі)', () => {
+  const idx = B.bot_dsMapIndex(MAP);
+  const order = (products) => ({ id: 1, status_id: 1, payment_status: 'paid', source_id: 212, shipping: { tracking_code: '20451618182643' }, tags: [], products });
+  let p = J(B.bot_dsPlan(order([prod('Листівка Monoclo «З Новим роком» (Ялинка)', { quantity: 2 })]), idx));
+  assert.equal(p.action, 'post'); assert.equal(p.items.length, 2);
+  p = J(B.bot_dsPlan(order([prod('Кепка Washed Grey'), prod('Стікерпак Monoclo «Для водія»')]), idx));
+  assert.equal(p.action, 'skip');
 });

@@ -246,6 +246,7 @@ function bot_dsHandleOrder_(order, mapIdx, mode) {
     // файли під колір кожної речі
     for (var i = 0; i < plan.items.length; i++) {
       var it = plan.items[i];
+      if (it.extra) { it.files = []; continue; }
       var pick = bot_dsPickFiles(bot_dsFiles_(it.entry.ids), it.item.color);
       if (pick.error) { plan = { action: 'manual', reason: '«' + it.item.name + '»: ' + pick.error }; break; }
       it.files = pick.files;
@@ -282,19 +283,21 @@ function bot_dsPost_(order, plan, mode) {
   var caption = '';
   bot_withLock(function () {                                       // № і рядки в таблиці — під блокуванням; файли надсилаємо вже після
     var no = bot_dsNextNo(bot_readOrders());
-    var blocks = plan.items.map(function (x, k) { x.no = no + k; return bot_dsItemLines(x.no, x.entry, x.item); });
+    var blocks = plan.items.map(function (x, k) { x.no = no + k; return x.extra ? bot_dsExtraLines(x.no, x.item) : bot_dsItemLines(x.no, x.entry, x.item); });
+    var prints = plan.items.filter(function (x) { return !x.extra; });
     caption = bot_dsCaption(blocks, plan.ttn, plan.urgent);
     var shown = live ? caption : '🧪 ТЕСТ (у групу не пішло)\n\n' + caption;
-    var sent = bot_dsSendVisual_(chatId, thread, plan.items.map(function (x) { return x.item.picture; }), shown);
+    var sent = bot_dsSendVisual_(chatId, thread, (prints.length ? prints : plan.items).map(function (x) { return x.item.picture; }), shown);
     if (live) bot_handleOrderMessage(sent, caption, false);        // той самий розбір, що й для повідомлень менеджера
   }, 60000);
   var sentFiles = 0;
   plan.items.forEach(function (x) {
+    if (x.extra) return;
     var label = x.no + ' · ' + (bot_dsWantInk(x.item.color) === 'W' ? 'на чорну річ' : 'на білу річ');
     x.files.forEach(function (f) { bot_dsSendFile_(chatId, thread, f.id, label); sentFiles++; });
   });
   var nos = plan.items.map(function (x) { return x.no; }).join(', ');
-  var details = plan.items.map(function (x) { return x.no + ': ' + x.item.name + ' → ' + x.files.map(function (f) { return f.name; }).join(', '); }).join('\n') +
+  var details = plan.items.map(function (x) { return x.no + ': ' + x.item.name + (x.extra ? ' (у посилку)' : ' → ' + x.files.map(function (f) { return f.name; }).join(', ')); }).join('\n') +
     (plan.excluded.length ? '\nНе подано (вручну): ' + plan.excluded.join(', ') : '');
 
   if (live) {
