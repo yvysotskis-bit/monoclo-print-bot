@@ -245,6 +245,9 @@ function bot_poll() {
     if (Date.now() - started < 150000) {
       try { bot_tickScheduled(started); } catch (e) { bot_log('ПОМИЛКА', 'tickScheduled', e.message); }
     }
+    if (Date.now() - started < 120000) {
+      try { bot_dispatchTick(); } catch (e) { bot_log('ПОМИЛКА', 'автоподача', e.message); }
+    }
   } finally {
     bot_delProp(BOT_PROP.POLL_LOCK_TS);
   }

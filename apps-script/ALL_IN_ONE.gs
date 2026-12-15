@@ -139,7 +139,13 @@ var BOT_DEFAULT_SETTINGS = [
   ['REACTIONS', 'так', 'Ставити реакцію 👌 на прийняте замовлення: так / ні'],
   ['ARCHIVE_FOLDER_ID', '', 'ID папки Google Диска з файлами виробництва (створюється автоматично)'],
   ['PRINTS_FOLDER_ID', '1TYu6jkW0B1UGZSmZp7wa78KPFI6eV3B2', 'ID папки Google Диска «Принти» з друковими файлами (для аркуша «Бібліотека принтів»)'],
-  ['PRINT_MIN_DPI', '300', 'Мінімальна якість друкового файлу, dpi: менше — подача йде менеджеру з позначкою «малий файл»']
+  ['PRINT_MIN_DPI', '300', 'Стандарт якості друкового файлу, dpi (для аркуша «Бібліотека принтів»; автоподачу не зупиняє)'],
+  ['DISPATCH_MODE', 'вимкнено', 'Автоподача на друк: вимкнено / тест (лише власнику в особисті) / робочий (у групу виробництва)'],
+  ['DISPATCH_READY_STATUS', 'Готово до друку', 'Статус KeyCRM, який ставить менеджер, щоб бот подав замовлення на друк'],
+  ['DISPATCH_DONE_STATUS_ID', '44', 'ID статусу KeyCRM «Передано на друк», який бот ставить після подачі'],
+  ['DISPATCH_AUTO_SOURCES', '212,216', 'Джерела KeyCRM, оплачені замовлення з яких (з ТТН) подаються без менеджера: 212 сайт, 216 швидке замовлення'],
+  ['DISPATCH_SINCE', '', 'Оплачені замовлення, створені раніше цього часу, автоматично не подаються (ставиться при першому вмиканні)'],
+  ['DISPATCH_HOURS', '08:00-21:00', 'Години, коли бот подає замовлення (за Києвом)']
 ];
 
 // ---- Ключі Script Properties ----
@@ -1376,6 +1382,9 @@ function bot_poll() {
     try { bot_flushDeletes(); } catch (e) { bot_log('ПОМИЛКА', 'flushDeletes', e.message); }
     if (Date.now() - started < 150000) {
       try { bot_tickScheduled(started); } catch (e) { bot_log('ПОМИЛКА', 'tickScheduled', e.message); }
+    }
+    if (Date.now() - started < 120000) {
+      try { bot_dispatchTick(); } catch (e) { bot_log('ПОМИЛКА', 'автоподача', e.message); }
     }
   } finally {
     bot_delProp(BOT_PROP.POLL_LOCK_TS);
@@ -4353,6 +4362,564 @@ function bot_menuIndexPrints() {
 }
 
 
+// ======================= DispatchLogic.gs =======================
+/**
+ * DispatchLogic.gs — автоподача на друк: чиста логіка без викликів Google (перевіряється в Node).
+ *
+ * Звідки береться замовлення: KeyCRM (статус «Готово до друку» або оплачене замовлення з сайту з ТТН).
+ * Що робимо: кожну позицію шукаємо в аркуші «Мапа принтів» (за назвою товару Shopify), підбираємо файл
+ * під колір речі (W — для чорної, B — для білої), складаємо підпис у форматі групи виробництва.
+ * Кепки і графітові речі не подаються (Юрій подає їх сам на інше виробництво).
+ */
+
+// ---------- назва товару KeyCRM → назва товару Shopify + варіант ----------
+
+/** «Футболка Monoclo Anfield - Чорний / XL» → {title:'Футболка Monoclo Anfield', variant:['Чорний','XL']} */
+function bot_dsSplitName(name) {
+  var s = bot_trim(name);
+  var i = s.lastIndexOf(' - ');
+  if (i < 0) return { title: s, variant: [] };
+  var v = s.slice(i + 3);
+  if (v.indexOf('/') < 0 && !bot_normColor(v) && !bot_normSize(v)) return { title: s, variant: [] };   // « - » всередині назви
+  return { title: s.slice(0, i).trim(), variant: v.split('/').map(bot_trim).filter(Boolean) };
+}
+
+/** Ключ для порівняння назв: нижній регістр, без лапок і зайвих пробілів. */
+function bot_dsKey(title) {
+  return bot_trim(title).toLowerCase().replace(/[«»"'’ʼ`]/g, '').replace(/[–—]/g, '-').replace(/\s+/g, ' ');
+}
+
+var BOT_DS_SKIP_RE_ = /стік[еи]р|листівк|магніт|сертифікат|ялинк|подарунков|пакуванн|коробк|наліпк|брелок|чохол/i;
+var BOT_DS_CAP_RE_ = /кепк|бейсболк|панам|шапк|cap\b/i;
+var BOT_DS_CUSTOM_RE_ = /індивідуальн|^IND-|^noflis/i;
+
+/**
+ * Позиція замовлення KeyCRM → що це за річ.
+ * kind: 'print' (футболка/худі, подаємо), 'skip' (аксесуари, не друк), 'excluded' (кепки, графіт — вручну на інше виробництво),
+ *       'custom' (індивідуальний принт — лише вручну), 'unknown' (не розпізнано — вручну).
+ */
+function bot_dsItemInfo(p) {
+  var name = bot_trim(p && p.name), sku = bot_trim(p && p.sku);
+  var sp = bot_dsSplitName(name);
+  var props = {};
+  [].concat((p && p.offer && p.offer.properties) || [], (p && p.properties) || []).forEach(function (x) {
+    if (x && x.name) props[String(x.name).toLowerCase()] = bot_trim(x.value);
+  });
+  var variant = sp.variant.slice();
+  if (!variant.length && props.variant) variant = props.variant.split('/').map(bot_trim);
+  var color = bot_normColor(props.color || props['колір'] || variant[0] || '');
+  var size = bot_normSize(props['розмір'] || props.size || '');
+  if (!size) variant.forEach(function (v) { if (!size) size = bot_normSize(v); });
+  var vtext = variant.join(' / ');
+
+  var res = { name: name, title: sp.title, key: bot_dsKey(sp.title), color: color, size: size, type: '', kind: 'unknown',
+    qty: Math.max(1, Number(p && p.quantity) || 1), picture: bot_dsPictureUrl(p && p.picture), comment: bot_trim(p && p.comment) };
+
+  if (BOT_DS_CAP_RE_.test(name)) { res.kind = 'excluded'; res.reason = 'кепка'; return res; }
+  if (BOT_DS_SKIP_RE_.test(name)) { res.kind = 'skip'; return res; }
+  if (BOT_DS_CUSTOM_RE_.test(name) || BOT_DS_CUSTOM_RE_.test(sku)) { res.kind = 'custom'; return res; }
+
+  var t = sp.title.toLowerCase();
+  if (/зіп|zip/.test(t)) { res.kind = 'unknown'; res.reason = 'зіп-худі'; return res; }
+  if (/^футболк/.test(t)) res.type = 'Футболка';
+  else if (/^худі/.test(t)) {
+    var all = (vtext + ' ' + sp.title).toLowerCase();
+    if (/без\s+фліс|не\s*утепл|без\s+утепл/.test(all)) res.type = 'Худі не утеплене';
+    else if (/фліс|утепл/.test(all)) res.type = 'Худі фліс';
+    else { res.kind = 'unknown'; res.reason = 'худі: невідомо, з флісом чи без'; return res; }
+  } else { res.kind = 'unknown'; res.reason = 'не футболка і не худі'; return res; }
+
+  if (color === 'Графітовий') { res.kind = 'excluded'; res.reason = 'графітовий колір'; return res; }
+  res.kind = 'print';
+  return res;
+}
+
+/** KeyCRM віддає фото як «…/file-storage/remote?url=<посилання Shopify>» → беремо пряме посилання. */
+function bot_dsPictureUrl(pic) {
+  var u = pic && typeof pic === 'object' ? (pic.thumbnail || pic.url || '') : String(pic || '');
+  var m = String(u).match(/[?&]url=([^&]+)/);
+  if (m) { try { u = decodeURIComponent(m[1]); } catch (e) { /* лишаємо як є */ } }
+  return u;
+}
+
+// ---------- «Мапа принтів» ----------
+
+/**
+ * rows: [{print, product, check, placement, notes, others, ids:[...]}] з аркуша «Мапа принтів».
+ * Беремо лише рядки з «Перевірка» = «ок». Кілька рядків одного товару (напр. W- і B-файли окремо) зливаються.
+ * → {key: {print, placement, notes, ids:[...]}}
+ */
+function bot_dsMapIndex(rows) {
+  var idx = {};
+  (rows || []).forEach(function (r) {
+    if (bot_trim(r.check).toLowerCase() !== 'ок') return;
+    var titles = [r.product].concat(String(r.others || '').split(/[;\n]/));
+    titles.map(bot_trim).filter(Boolean).forEach(function (title) {
+      var k = bot_dsKey(title);
+      var e = idx[k];
+      if (!e) e = idx[k] = { print: bot_trim(r.print), placement: bot_trim(r.placement), notes: bot_trim(r.notes), ids: [] };
+      else if (!e.notes && r.notes) e.notes = bot_trim(r.notes);
+      (r.ids || []).forEach(function (id) { if (id && e.ids.indexOf(id) < 0) e.ids.push(id); });
+    });
+  });
+  return idx;
+}
+
+/** «abc, def» → ['abc','def'] (ID файлів у клітинці). */
+function bot_dsIds(cell) {
+  return String(cell || '').split(/[,;\s]+/).map(bot_trim).filter(function (s) { return /^[\w-]{20,}$/.test(s); });
+}
+
+// ---------- вибір файлів під колір речі ----------
+
+/** Фарба файлу за назвою: 'W' (біла фарба — для чорної речі), 'B' (для білої), '' (не вказано). */
+function bot_dsInk(fileName) {
+  var p = bot_parsePrintFileName(fileName);
+  if (p.ink) return { ink: p.ink, base: bot_dsKey(p.name) };
+  var n = p.name;
+  if (/(^|[\s_\-(])(black|чорн\w*)([\s_\-)]|$)/i.test(n)) return { ink: 'B', base: bot_dsKey(n.replace(/(black|чорн\w*).*$/i, '')) };
+  if (/(^|[\s_\-(])(white|біл\w*)([\s_\-)]|$)/i.test(n)) return { ink: 'W', base: bot_dsKey(n.replace(/(white|біл\w*).*$/i, '')) };
+  return { ink: '', base: bot_dsKey(n) };
+}
+
+/** Колір речі → потрібна фарба файлу. '' — колір, для якого правила немає (подаємо вручну). */
+function bot_dsWantInk(color) {
+  if (color === 'Чорний') return 'W';
+  if (color === 'Білий') return 'B';
+  return '';
+}
+
+/**
+ * files: [{id, name}] → {files:[...]} або {error}. Правило:
+ *  - файли з потрібною фарбою + файли без позначки (перед, лого, кольорові);
+ *  - файл без позначки, у якого є «двійник» з позначкою B (та сама назва), вважається W-версією, і навпаки.
+ */
+function bot_dsPickFiles(files, color) {
+  var want = bot_dsWantInk(color);
+  if (!want) return { error: 'для кольору «' + (color || '?') + '» немає правила вибору файлу' };
+  var info = (files || []).map(function (f) { var i = bot_dsInk(f.name); return { id: f.id, name: f.name, ink: i.ink, base: i.base }; });
+  var marked = {};
+  info.forEach(function (f) { if (f.ink) marked[f.base + '|' + f.ink] = true; });
+  info.forEach(function (f) {
+    if (f.ink) return;
+    if (marked[f.base + '|B'] && !marked[f.base + '|W']) f.ink = 'W';
+    else if (marked[f.base + '|W'] && !marked[f.base + '|B']) f.ink = 'B';
+  });
+  var hasMarked = info.some(function (f) { return f.ink; });
+  var out = info.filter(function (f) { return f.ink === want || !f.ink; });
+  if (hasMarked && !out.some(function (f) { return f.ink === want; })) {
+    return { error: 'немає файлу для ' + (want === 'W' ? 'чорної' : 'білої') + ' речі' };
+  }
+  if (!out.length) return { error: 'немає файлів принта' };
+  var seen = {};
+  out = out.filter(function (f) { if (seen[f.id]) return false; seen[f.id] = true; return true; });
+  return { files: out.map(function (f) { return { id: f.id, name: f.name }; }) };
+}
+
+// ---------- підпис для групи ----------
+
+/** «позаду» / «як на візуалі (перед+зад)» / «спереду» → рядок підпису. */
+function bot_dsPlacementLine(placement) {
+  var pl = bot_normPlacement(placement);
+  if (pl === 'Як на візуалі') return 'Принт як на візуалі';
+  if (pl === 'Спереду і позаду') return 'Принт спереду і позаду';
+  if (pl === 'Спереду') return 'Принт спереду';
+  return 'Принт позаду';
+}
+
+/** Рядки однієї позиції: «3386. Принт X ‼️ДВА / Футболка чорна / M / Принт позаду / ‼️ПОЛУТОН». */
+function bot_dsItemLines(no, entry, item) {
+  var notes = String(entry.notes || '').toUpperCase();
+  var first = no + '. Принт ' + entry.print + (/ДВА/.test(notes) && !/(^|[^А-ЯІЇЄҐ])ДВА([^А-ЯІЇЄҐ]|$)/i.test(entry.print) ? ' ‼️ДВА' : '');
+  var lines = [first, bot_itemLabel(item.type, item.color), item.size, bot_dsPlacementLine(entry.placement)];
+  if (/ПОЛУТОН/.test(notes)) lines.push('‼️ПОЛУТОН');
+  if (item.comment) lines.push('Коментар: ' + item.comment);
+  return lines.filter(Boolean);
+}
+
+/** Повний підпис: позиції підряд, спільна ТТН унизу, «❗️ТЕРМІНОВО» для пріоритетних. */
+function bot_dsCaption(blocks, ttn, urgent) {
+  var parts = blocks.map(function (b) { return b.join('\n'); });
+  var text = parts.join('\n\n') + '\n\n' + ttn;
+  if (urgent) text += '\n❗️ТЕРМІНОВО';
+  return text;
+}
+
+// ---------- рішення по замовленню ----------
+
+/** Чи «пріоритетне» замовлення (тег «😈 ПРІОРІТЕТ 😈» тощо). */
+function bot_dsIsUrgent(order) {
+  return ((order && order.tags) || []).some(function (t) { return /пр[іи]ор[іи]тет|термінов/i.test(String(t && t.name || t)); });
+}
+
+function bot_dsTtn(order) { return bot_normTtn(order && order.shipping && order.shipping.tracking_code || ''); }
+
+/**
+ * Чи підходить замовлення для автоподачі. cfg: {readyStatusId, autoSources:[ids], sinceMs}
+ * → 'ready' (менеджер поставив «Готово до друку»), 'paid' (оплачено на сайті, є ТТН), '' (ні).
+ */
+function bot_dsTrigger(order, cfg) {
+  if (!order) return '';
+  if (cfg.readyStatusId && Number(order.status_id) === Number(cfg.readyStatusId)) return 'ready';
+  var created = Date.parse(String(order.created_at || '').replace(' ', 'T'));
+  if (Number(order.status_id) === 1 && order.payment_status === 'paid' && bot_isTtn(bot_dsTtn(order)) &&
+      (cfg.autoSources || []).indexOf(Number(order.source_id)) >= 0 && (!cfg.sinceMs || (created && created >= cfg.sinceMs))) return 'paid';
+  return '';
+}
+
+/**
+ * План подачі одного замовлення (без файлів: їх підбирає Dispatch.gs, бо потрібні назви з Диска).
+ * → {action:'post', items:[{item, entry}], excluded:[...], urgent, ttn}
+ *   {action:'skip', reason}     — друкувати нічого (лише аксесуари / кепки / графіт)
+ *   {action:'manual', reason}   — треба людина (немає в «Мапі», індивідуальний принт, немає ТТН…)
+ */
+function bot_dsPlan(order, mapIdx) {
+  var ttn = bot_dsTtn(order);
+  var items = [], excluded = [], problems = [];
+  ((order && order.products) || []).forEach(function (p) {
+    var it = bot_dsItemInfo(p);
+    if (it.kind === 'skip') return;
+    if (it.kind === 'excluded') { excluded.push(it.name + ' (' + it.reason + ')'); return; }
+    if (it.kind === 'custom') { problems.push('індивідуальний принт «' + it.name + '»'); return; }
+    if (it.kind === 'unknown') { problems.push('«' + it.name + '»: ' + (it.reason || 'не розпізнано')); return; }
+    var entry = mapIdx[it.key];
+    if (!entry) { problems.push('«' + it.title + '» немає в «Мапі принтів» (або рядок не перевірено)'); return; }
+    if (!it.size) { problems.push('«' + it.name + '»: невідомий розмір'); return; }
+    if (!bot_dsWantInk(it.color)) { problems.push('«' + it.name + '»: колір «' + (it.color || '?') + '» — оберіть файл вручну'); return; }
+    if (!entry.ids.length) { problems.push('«' + it.title + '»: у «Мапі» немає файлів'); return; }
+    for (var q = 0; q < it.qty; q++) items.push({ item: it, entry: entry });
+  });
+  if (problems.length) return { action: 'manual', reason: problems.join('; '), excluded: excluded };
+  if (!items.length) return { action: 'skip', reason: excluded.length ? 'лише ' + excluded.join(', ') : 'немає речей для друку', excluded: excluded };
+  if (!bot_isTtn(ttn)) return { action: 'manual', reason: 'немає ТТН', excluded: excluded };
+  return { action: 'post', items: items, excluded: excluded, urgent: bot_dsIsUrgent(order), ttn: ttn };
+}
+
+/** Наступний вільний № замовлення в таблиці. */
+function bot_dsNextNo(orders) {
+  var max = 0;
+  (orders || []).forEach(function (o) { var n = Number(o.no); if (n > max && n < 1e6) max = n; });
+  return max + 1;
+}
+
+/** «12:30-20:00» → чи зараз (хвилини доби) у вікні. Порожньо — завжди. */
+function bot_dsInHours(spec, minutes) {
+  var m = String(spec || '').match(/(\d{1,2})[:.](\d{2})\s*[-–]\s*(\d{1,2})[:.](\d{2})/);
+  if (!m) return true;
+  var a = Number(m[1]) * 60 + Number(m[2]), b = Number(m[3]) * 60 + Number(m[4]);
+  return a <= b ? (minutes >= a && minutes < b) : (minutes >= a || minutes < b);
+}
+
+
+// ======================= Dispatch.gs =======================
+/**
+ * Dispatch.gs — автоподача на друк без менеджера: KeyCRM → група виробництва → аркуш «Замовлення».
+ *
+ * Режими (налаштування DISPATCH_MODE):
+ *   «вимкнено» — нічого не робить;
+ *   «тест»     — надсилає підготовлені подачі лише власникам в особисті, нічого не пише в таблицю і KeyCRM;
+ *   «робочий»  — публікує в гілку «Замовлення на клієнта», додає рядки в «Замовлення», ставить у KeyCRM «Передано на друк».
+ * Ключ KeyCRM зберігається лише в Script Properties (меню 🤖 Бот → Автоподача → Ввести ключ KeyCRM).
+ */
+
+var BOT_DS_SHEET = 'Автоподача';
+var BOT_DS_MAP_SHEET = 'Мапа принтів';
+var BOT_DS_COLS = ['Час', 'Замовлення KeyCRM', 'Режим', 'Результат', '№ у таблиці', 'ТТН', 'Деталі'];
+var BOT_DS_PROP_KEY = 'KEYCRM_KEY';
+var BOT_DS_PROP_LAST = 'DISPATCH_LAST_TS';
+var BOT_DS_PROP_STATUS = 'DISPATCH_READY_STATUS_ID';
+var BOT_DS_MAX_PER_RUN = 3;
+
+// ---------- KeyCRM ----------
+
+function bot_kc(method, path, body) {
+  var key = bot_prop(BOT_DS_PROP_KEY);
+  if (!key) throw new Error('Не введено ключ KeyCRM (🤖 Бот → Автоподача → Ввести ключ KeyCRM).');
+  var opts = { method: method, muteHttpExceptions: true, headers: { Authorization: 'Bearer ' + key, Accept: 'application/json' } };
+  if (body) { opts.contentType = 'application/json'; opts.payload = JSON.stringify(body); }
+  var resp = UrlFetchApp.fetch('https://openapi.keycrm.app/v1' + path, opts);
+  var code = resp.getResponseCode(), data = null;
+  try { data = JSON.parse(resp.getContentText()); } catch (e) { data = null; }
+  if (code >= 300) throw new Error('KeyCRM ' + method.toUpperCase() + ' ' + path.split('?')[0] + ': HTTP ' + code + (data && data.message ? ' · ' + data.message : ''));
+  return data;
+}
+
+/** ID статусу «Готово до друку» (за назвою з налаштувань; кешується). */
+function bot_dsReadyStatusId_() {
+  var name = bot_setting('DISPATCH_READY_STATUS', 'Готово до друку');
+  var cached = bot_prop(BOT_DS_PROP_STATUS);
+  if (cached && cached.split('|')[0] === name) return Number(cached.split('|')[1]) || 0;
+  var st = bot_kc('get', '/order/status?limit=50');
+  var found = ((st && st.data) || []).filter(function (s) { return bot_dsKey(s.name) === bot_dsKey(name); })[0];
+  var id = found ? Number(found.id) : 0;
+  bot_setProp(BOT_DS_PROP_STATUS, name + '|' + id);
+  return id;
+}
+
+function bot_dsFetchOrders_(statusId) {
+  var r = bot_kc('get', '/order?limit=50&sort=-id&include=products.offer,tags,shipping&filter[status_id]=' + statusId);
+  return (r && r.data) || [];
+}
+
+// ---------- аркуші ----------
+
+function bot_dsLogSheet_() {
+  var sh = bot_ss().getSheetByName(BOT_DS_SHEET);
+  if (!sh) {
+    sh = bot_ss().insertSheet(BOT_DS_SHEET);
+    sh.getRange(1, 1, 1, BOT_DS_COLS.length).setValues([BOT_DS_COLS]).setFontWeight('bold').setBackground('#fde9d9');
+    sh.setFrozenRows(1);
+    sh.setColumnWidth(7, 520);
+  }
+  return sh;
+}
+
+/** {«orderId|режим»: результат} — що вже оброблено (повтор не робимо). */
+function bot_dsDone_() {
+  var sh = bot_dsLogSheet_(), last = sh.getLastRow(), out = {};
+  if (last < 2) return out;
+  sh.getRange(2, 2, last - 1, 3).getValues().forEach(function (r) { if (r[0]) out[String(r[0]) + '|' + r[1]] = String(r[2]); });
+  return out;
+}
+
+function bot_dsLog_(orderId, mode, result, no, ttn, details) {
+  var sh = bot_dsLogSheet_();
+  sh.appendRow([bot_fmtDateTime(new Date()), String(orderId), mode, result, no || '', ttn ? "'" + ttn : '', String(details || '').slice(0, 1500)]);
+}
+
+/** Рядки «Мапи принтів» (колонки — за заголовками). */
+function bot_dsReadMap_() {
+  var sh = bot_ss().getSheetByName(BOT_DS_MAP_SHEET);
+  if (!sh || sh.getLastRow() < 2) throw new Error('Немає аркуша «' + BOT_DS_MAP_SHEET + '»');
+  var vals = sh.getDataRange().getValues();
+  var h = vals[0].map(function (x) { return bot_trim(x).toLowerCase(); });
+  function col(prefix) { for (var i = 0; i < h.length; i++) if (h[i].indexOf(prefix) === 0) return i; return -1; }
+  var c = { print: col('принт (як у чаті)'), product: col('товар shopify'), check: col('перевірка'), placement: col('розміщення'),
+    notes: col('позначки'), others: col('інші товари'), ids: col('id файлів') };
+  ['print', 'product', 'check', 'ids'].forEach(function (k) { if (c[k] < 0) throw new Error('У «' + BOT_DS_MAP_SHEET + '» немає колонки для «' + k + '»'); });
+  return vals.slice(1).map(function (r) {
+    return { print: r[c.print], product: r[c.product], check: r[c.check], placement: c.placement >= 0 ? r[c.placement] : '',
+      notes: c.notes >= 0 ? r[c.notes] : '', others: c.others >= 0 ? r[c.others] : '', ids: bot_dsIds(r[c.ids]) };
+  });
+}
+
+/** Назви файлів Диска за ID (кеш на 6 год). */
+function bot_dsFiles_(ids) {
+  var cache = CacheService.getScriptCache();
+  return ids.map(function (id) {
+    var name = cache.get('dsf_' + id);
+    if (!name) {
+      try { name = DriveApp.getFileById(id).getName(); } catch (e) { name = ''; }
+      if (name) cache.put('dsf_' + id, name, 21600);
+    }
+    return { id: id, name: name };
+  }).filter(function (f) { return f.name; });
+}
+
+// ---------- Telegram ----------
+
+/** Візуал(и) з підписом. Повертає перше надіслане повідомлення (з ним працює запис у таблицю). */
+function bot_dsSendVisual_(chatId, thread, pictures, caption) {
+  var pics = pictures.filter(Boolean).filter(function (u, i, a) { return a.indexOf(u) === i; }).slice(0, 10);
+  var base = { chat_id: chatId };
+  if (thread) base.message_thread_id = Number(thread);
+  if (pics.length > 1) {
+    var media = pics.map(function (u, i) { var m = { type: 'photo', media: u }; if (i === 0) m.caption = caption; return m; });
+    var r = bot_tgRaw('sendMediaGroup', Object.assign({ media: media }, base));
+    if (r.ok) return r.result[0];
+  } else if (pics.length === 1) {
+    var r1 = bot_tgRaw('sendPhoto', Object.assign({ photo: pics[0], caption: caption }, base));
+    if (r1.ok) return r1.result;
+    bot_log('УВАГА', 'автоподача: фото не надіслано', r1.description);
+  }
+  return bot_tg('sendMessage', Object.assign({ text: caption }, base));          // без фото — хоча б текст
+}
+
+function bot_dsSendFile_(chatId, thread, fileId, caption) {
+  var blob = DriveApp.getFileById(fileId).getBlob();
+  var payload = { chat_id: String(chatId), caption: caption, document: blob };
+  if (thread) payload.message_thread_id = String(thread);
+  var resp = UrlFetchApp.fetch('https://api.telegram.org/bot' + bot_token() + '/sendDocument', { method: 'post', payload: payload, muteHttpExceptions: true });
+  var body = {};
+  try { body = JSON.parse(resp.getContentText()); } catch (e) { body = { ok: false, description: 'HTTP ' + resp.getResponseCode() }; }
+  if (!body.ok) throw new Error('Файл «' + blob.getName() + '» не надіслано: ' + body.description);
+}
+
+// ---------- головний цикл ----------
+
+function bot_dsMode_() {
+  var m = bot_setting('DISPATCH_MODE', 'вимкнено').toLowerCase();
+  if (/робоч|live|бой/.test(m)) return 'робочий';
+  if (/тест|test/.test(m)) return 'тест';
+  return 'вимкнено';
+}
+
+/** Викликається з тригера щохвилини; сама працює раз на 5 хв. */
+function bot_dispatchTick() {
+  if (bot_dsMode_() === 'вимкнено' || !bot_prop(BOT_DS_PROP_KEY)) return;
+  if (Date.now() - Number(bot_prop(BOT_DS_PROP_LAST) || 0) < 5 * 60000) return;
+  bot_setProp(BOT_DS_PROP_LAST, Date.now());
+  var p = bot_kyivParts(new Date());
+  if (!bot_dsInHours(bot_setting('DISPATCH_HOURS', '08:00-21:00'), p.h * 60 + p.mi)) return;
+  bot_dispatchRun();
+}
+
+/** Один прохід: знайти замовлення, підготувати, надіслати. Повертає короткий підсумок. */
+function bot_dispatchRun() {
+  var mode = bot_dsMode_();
+  if (mode === 'вимкнено') return 'Автоподача вимкнена (налаштування DISPATCH_MODE).';
+  var readyId = bot_dsReadyStatusId_();
+  var sinceRaw = bot_setting('DISPATCH_SINCE', '');
+  var since = bot_parseDate(sinceRaw);
+  var cfg = {
+    readyStatusId: readyId,
+    // без чіткої дати запуску оплачені замовлення автоматично не подаємо (щоб не розіслати весь старий хвіст)
+    autoSources: since ? String(bot_setting('DISPATCH_AUTO_SOURCES', '212,216')).split(/[,\s;]+/).filter(Boolean).map(Number) : [],
+    sinceMs: since ? since.getTime() : 0
+  };
+  var orders = bot_dsFetchOrders_(1);
+  if (readyId) orders = orders.concat(bot_dsFetchOrders_(readyId));
+  var done = bot_dsDone_();
+  var cands = orders.filter(function (o) { return bot_dsTrigger(o, cfg) && !done[o.id + '|' + mode]; });
+  if (!cands.length) return 'Нових замовлень для подачі немає.';
+
+  var mapIdx = bot_dsMapIndex(bot_dsReadMap_());
+  var summary = [], n = 0;
+  cands.sort(function (a, b) { return Number(a.id) - Number(b.id); });
+  for (var i = 0; i < cands.length && n < BOT_DS_MAX_PER_RUN; i++) {
+    var o = cands[i];
+    try {
+      var res = bot_dsHandleOrder_(o, mapIdx, mode);
+      if (res !== 'пропущено') n++;
+      summary.push('#' + o.id + ': ' + res);
+    } catch (e) {
+      bot_log('ПОМИЛКА', 'автоподача #' + o.id, e.message);
+      summary.push('#' + o.id + ': помилка · ' + e.message);
+    }
+  }
+  return summary.join('\n');
+}
+
+function bot_dsHandleOrder_(order, mapIdx, mode) {
+  var plan = bot_dsPlan(order, mapIdx);
+  var ttn = bot_dsTtn(order);
+  if (plan.action === 'skip') { bot_dsLog_(order.id, mode, 'пропущено', '', ttn, plan.reason); return 'пропущено'; }
+  if (plan.action === 'post') {
+    // файли під колір кожної речі
+    for (var i = 0; i < plan.items.length; i++) {
+      var it = plan.items[i];
+      var pick = bot_dsPickFiles(bot_dsFiles_(it.entry.ids), it.item.color);
+      if (pick.error) { plan = { action: 'manual', reason: '«' + it.item.name + '»: ' + pick.error }; break; }
+      it.files = pick.files;
+    }
+  }
+  if (plan.action === 'manual') {
+    bot_dsLog_(order.id, mode, 'вручну', '', ttn, plan.reason);
+    bot_sendToOwners('✋ Замовлення KeyCRM <b>#' + order.id + '</b> треба подати на друк вручну: ' + bot_esc(plan.reason) + '.');
+    return 'вручну';
+  }
+
+  if (mode === 'робочий') {
+    var existing = bot_readOrders().filter(function (x) { return x.ttn === plan.ttn; });
+    if (existing.length) {                                        // менеджер уже подав цю ТТН
+      bot_dsLog_(order.id, mode, 'вже в таблиці', existing[0].no, plan.ttn, 'ТТН уже є в «Замовленнях» (№' + existing[0].no + ')');
+      return 'вже в таблиці';
+    }
+  }
+  return bot_dsPost_(order, plan, mode);
+}
+
+function bot_dsPost_(order, plan, mode) {
+  var live = mode === 'робочий';
+  var chatId, thread;
+  if (live) {
+    chatId = bot_setting('GROUP_CHAT_ID'); thread = bot_setting('ORDERS_THREAD_ID');
+    if (!chatId || !thread) throw new Error('Не прив\'язана гілка «Замовлення на клієнта» (/bind orders)');
+  } else {
+    chatId = bot_ownerIds()[0]; thread = '';
+    if (!chatId) throw new Error('Немає власника (напишіть боту /start)');
+  }
+  var caption = '';
+  bot_withLock(function () {                                       // № і рядки в таблиці — під блокуванням; файли надсилаємо вже після
+    var no = bot_dsNextNo(bot_readOrders());
+    var blocks = plan.items.map(function (x, k) { x.no = no + k; return bot_dsItemLines(x.no, x.entry, x.item); });
+    caption = bot_dsCaption(blocks, plan.ttn, plan.urgent);
+    var shown = live ? caption : '🧪 ТЕСТ (у групу не пішло)\n\n' + caption;
+    var sent = bot_dsSendVisual_(chatId, thread, plan.items.map(function (x) { return x.item.picture; }), shown);
+    if (live) bot_handleOrderMessage(sent, caption, false);        // той самий розбір, що й для повідомлень менеджера
+  }, 60000);
+  var sentFiles = 0;
+  plan.items.forEach(function (x) {
+    var label = x.no + ' · ' + (bot_dsWantInk(x.item.color) === 'W' ? 'на чорну річ' : 'на білу річ');
+    x.files.forEach(function (f) { bot_dsSendFile_(chatId, thread, f.id, label); sentFiles++; });
+  });
+  var nos = plan.items.map(function (x) { return x.no; }).join(', ');
+  var details = plan.items.map(function (x) { return x.no + ': ' + x.item.name + ' → ' + x.files.map(function (f) { return f.name; }).join(', '); }).join('\n') +
+    (plan.excluded.length ? '\nНе подано (вручну): ' + plan.excluded.join(', ') : '');
+
+  if (live) {
+    var done = Number(bot_setting('DISPATCH_DONE_STATUS_ID', '44')) || 44;
+    try { bot_kc('put', '/order/' + order.id, { status_id: done }); }
+    catch (e) { bot_sendToOwners('⚠️ #' + order.id + ' подано (№' + nos + '), але статус у KeyCRM не змінився: ' + bot_esc(e.message)); }
+  } else if (plan.excluded.length) {
+    bot_send(chatId, 'ℹ️ Не подано автоматично: ' + bot_esc(plan.excluded.join(', ')));
+  }
+  bot_dsLog_(order.id, mode, live ? 'надіслано' : 'тест', live ? nos : '', plan.ttn, details);
+  bot_log('ІНФО', 'автоподача #' + order.id, mode + ' · №' + nos + ' · файлів ' + sentFiles);
+  return (live ? 'надіслано №' : 'тест №') + nos;
+}
+
+// ---------- меню ----------
+
+function bot_menuKeycrmKey() {
+  var ui = bot_ui_();
+  var r = ui.prompt('Ключ API KeyCRM', 'KeyCRM → Налаштування → Загальні → «Ключ API». Скопіюйте і вставте сюди. Він збережеться приховано, не в таблиці. Порожнє поле — видалити ключ.', ui.ButtonSet.OK_CANCEL);
+  if (r.getSelectedButton() !== ui.Button.OK) return;
+  var key = r.getResponseText().trim();
+  if (!key) { bot_delProp(BOT_DS_PROP_KEY); bot_alert_('Готово', 'Ключ KeyCRM видалено.'); return; }
+  bot_setProp(BOT_DS_PROP_KEY, key);
+  bot_delProp(BOT_DS_PROP_STATUS);
+  try {
+    var id = bot_dsReadyStatusId_();
+    bot_alert_('Ключ прийнято', 'KeyCRM відповідає. ' + (id ? 'Статус «' + bot_setting('DISPATCH_READY_STATUS', 'Готово до друку') + '» знайдено.' : 'Статусу «' + bot_setting('DISPATCH_READY_STATUS', 'Готово до друку') + '» у KeyCRM ще немає: поки працює лише подача оплачених замовлень із сайту.'));
+  } catch (e) { bot_delProp(BOT_DS_PROP_KEY); bot_alert_('KeyCRM не прийняв ключ', e.message); }
+}
+
+function bot_dsSetMode_(mode) {
+  bot_setSetting('DISPATCH_MODE', mode);
+  if (mode !== 'вимкнено' && !bot_parseDate(bot_setting('DISPATCH_SINCE', ''))) {
+    var k = bot_kyivParts(new Date());
+    bot_setSetting('DISPATCH_SINCE', bot_pad2(k.d) + '.' + bot_pad2(k.m) + '.' + k.y + ' ' + bot_pad2(k.h) + ':' + bot_pad2(k.mi));
+  }
+  bot_log('ІНФО', 'автоподача', 'режим: ' + mode);
+}
+
+function bot_menuDispatchTest() {
+  bot_dsSetMode_('тест');
+  bot_alert_('Тестовий режим', 'Раз на 5 хвилин бот перевіряє KeyCRM і надсилає підготовлені подачі ВАМ в особисті (у групу нічого не йде, таблиця і KeyCRM не змінюються). Журнал — аркуш «' + BOT_DS_SHEET + '».');
+}
+
+function bot_menuDispatchLive() {
+  var ui = bot_ui_();
+  var ok = ui.alert('Робочий режим', 'Бот сам публікуватиме замовлення в гілку «Замовлення на клієнта», додаватиме рядки в «Замовлення» і ставитиме в KeyCRM «Передано на друк». Менеджеру ці замовлення подавати вже не треба. Увімкнути?', ui.ButtonSet.OK_CANCEL);
+  if (ok !== ui.Button.OK) return;
+  bot_dsSetMode_('робочий');
+  bot_alert_('Увімкнено', 'Автоподача працює. Вимкнути: 🤖 Бот → Автоподача → Вимкнути.');
+}
+
+function bot_menuDispatchOff() {
+  bot_dsSetMode_('вимкнено');
+  bot_alert_('Вимкнено', 'Автоподача вимкнена. Замовлення подає менеджер, як раніше.');
+}
+
+function bot_menuDispatchNow() {
+  try {
+    bot_setProp(BOT_DS_PROP_LAST, Date.now());
+    bot_alert_('Автоподача: ' + bot_dsMode_(), bot_dispatchRun());
+  } catch (e) { bot_alert_('Не вийшло', e.message); }
+}
+
+
 // ======================= Menu.gs =======================
 /**
  * Menu.gs — меню «🤖 Бот» у таблиці: перше налаштування, токени, імпорт, увімкнення/вимкнення, перевірка.
@@ -4381,6 +4948,12 @@ function onOpen() {
     .addItem('Імпорт з попередньої версії', 'bot_menuImport')
     .addItem('Імпорт замовлень з експорту Telegram', 'bot_menuTgImport')
     .addItem('Оновити бібліотеку принтів', 'bot_menuIndexPrints')
+    .addSubMenu(SpreadsheetApp.getUi().createMenu('Автоподача на друк')
+      .addItem('Ввести ключ KeyCRM', 'bot_menuKeycrmKey')
+      .addItem('Тестовий режим (лише мені в особисті)', 'bot_menuDispatchTest')
+      .addItem('Робочий режим (у групу виробництва)', 'bot_menuDispatchLive')
+      .addItem('Вимкнути', 'bot_menuDispatchOff')
+      .addItem('Перевірити зараз', 'bot_menuDispatchNow'))
     .addSeparator()
     .addItem('Увімкнути бота', 'bot_menuEnable')
     .addItem('Вимкнути бота', 'bot_menuDisable')

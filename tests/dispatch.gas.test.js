@@ -1,0 +1,129 @@
+// Автоподача на друк на імітації Apps Script: KeyCRM → (тест: власнику | робочий: група + таблиця + статус KeyCRM).
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { newEnv } = require('./gasmock');
+
+const OWNER = 111, GROUP = -1001234567890, ORD_T = 5;
+const shop = n => ({ thumbnail: 'https://morningstar.api.keycrm.app/file-storage/remote?url=' + encodeURIComponent('https://cdn.shopify.com/' + n + '.jpg') });
+
+const DRIVE = {
+  idTreeW_____________1: 'F1-TREE-w.png', idTreeB_____________1: 'F1-TREE-B.png',
+  idHolW______________1: 'F1-HOLIDAYS-W.png', idHolB______________1: 'F1-HOLIDAYS-B.png', idLogo______________1: 'F1-LOGO-PERED.png'
+};
+const MAP_HEAD = ['№', 'Принт (як у чаті)', 'Подач за 3 міс', 'Подач усього', 'Остання подача', 'Футболок/худі', 'Товар Shopify (перевірено по ТТН)', 'Перевірка',
+  'Звідки замовлення', 'Розміщення', 'Позначки', 'Файл для чорної речі (W)', 'Файл для білої речі (B)', 'Інші файли (перед/лого)', 'Файл на Диску (W)',
+  'Файл на Диску (B)', 'Ширина друку, см', 'Інші товари цього принта', 'ID файлів на Диску', 'Якість файлів (≥300 dpi)'];
+const mapRow = (no, print, product, check, placement, notes, ids) => [no, print, 1, 1, '', '', product, check, '', placement, notes, '', '', '', '', '', '29', '', ids, 'ок'];
+
+function setup() {
+  const env = newEnv({ driveNames: DRIVE });
+  env.setup();
+  env.props.TG_TOKEN = '123:ABCDEFGHIJKLMNOPQRSTUVWXYZ'; env.props.BOT_ENABLED = '1'; env.props.KEYCRM_KEY = 'test-key';
+  env.ctx.bot_setSetting('OWNER_IDS', String(OWNER));
+  env.ctx.bot_setSetting('GROUP_CHAT_ID', GROUP);
+  env.ctx.bot_setSetting('ORDERS_THREAD_ID', ORD_T);
+  env.setNow('2026-10-07T07:00:00Z');                                   // 10:00 за Києвом
+  const map = env.ss.insertSheet('Мапа принтів');
+  map.getRange(1, 1, 4, MAP_HEAD.length).setValues([MAP_HEAD,
+    mapRow(1, 'F1 TREE', 'Футболка Monoclo Formula 1 Christmas Tree', 'ок', 'позаду', '', 'idTreeW_____________1, idTreeB_____________1'),
+    mapRow(2, 'f1 holidays + f1 logo pered', 'Худі Monoclo F1 Happy Holidays', 'ок', 'як на візуалі (перед+зад)', 'ПОЛУТОН', 'idHolW______________1, idHolB______________1, idLogo______________1'),
+    mapRow(3, 'NORRIS KISS (W)', 'Худі Monoclo Infiniti FX37', 'перевірити товар', 'позаду', '', 'idTreeW_____________1')]);
+  // одне замовлення менеджер уже подав руками (№3400)
+  env.ctx.bot_appendOrderRow({ no: 3400, date: new Date(), print: 'Принт X', type: 'Футболка', color: 'Чорний', size: 'M', placement: 'Позаду', prints: 1, ttn: '20450000000001', cost: 420, status: 'В роботі', paid: 'Не оплачено', msgId: '1' }, []);
+
+  env.kc = { orders: [], puts: [] };
+  env.state.keycrm = (method, path, body) => {
+    if (/^\/order\/status/.test(path)) return { data: [{ id: 44, name: 'Передано на друк' }, { id: 46, name: 'Готово до друку' }] };
+    if (method === 'put') { env.kc.puts.push({ path, body }); const id = Number(path.split('/')[2]); env.kc.orders.forEach(o => { if (o.id === id) o.status_id = body.status_id; }); return { id }; }
+    const st = Number((path.match(/filter\[status_id\]=(\d+)/) || [])[1]);
+    return { data: env.kc.orders.filter(o => o.status_id === st) };
+  };
+  return env;
+}
+
+const order = (id, products, extra) => Object.assign({ id, status_id: 1, payment_status: 'paid', source_id: 212, created_at: '2026-10-07T07:30:00.000000Z',
+  shipping: { tracking_code: '2045161818' + String(id).slice(-4) }, tags: [], products }, extra || {});
+const P = (name, qty) => ({ name, sku: 'S', quantity: qty || 1, picture: shop(name.length), properties: [] });
+
+test('Тестовий режим: подача лише власнику в особисті, таблиця і KeyCRM не змінюються, повтору немає', () => {
+  const env = setup();
+  env.ctx.bot_dsSetMode_('тест');
+  env.setNow('2026-10-07T08:00:00Z');
+  env.kc.orders.push(order(47001, [P('Футболка Monoclo Formula 1 Christmas Tree - Чорний / L'), P('Кепка Washed Grey')]));
+  const out = env.ctx.bot_dispatchRun();
+  assert.match(out, /#47001: тест №3401/);
+  const toOwner = env.tg.sent.filter(s => String(s.chat_id) === String(OWNER));
+  const photo = toOwner.find(s => s.method === 'sendPhoto');
+  assert.ok(photo, 'візуал надіслано');
+  assert.match(photo.caption, /^🧪 ТЕСТ/);
+  assert.match(photo.caption, /3401\. Принт F1 TREE\nФутболка чорна\nL\nПринт позаду\n\n20451618187001/);
+  assert.deepEqual(toOwner.filter(s => s.method === 'sendDocument').map(s => s.document), ['F1-TREE-w.png']);
+  assert.ok(toOwner.some(s => /Кепка Washed Grey/.test(s.text || '')), 'кепку названо як не подану');
+  assert.equal(env.tg.sent.filter(s => String(s.chat_id) === String(GROUP)).length, 0, 'у групу нічого');
+  assert.equal(env.ctx.bot_readOrders().length, 1, 'у таблицю нічого');
+  assert.equal(env.kc.puts.length, 0, 'KeyCRM не чіпаємо');
+  const n = env.tg.sent.length;
+  env.ctx.bot_dispatchRun();
+  assert.equal(env.tg.sent.length, n, 'вдруге те саме не надсилаємо');
+});
+
+test('Робочий режим: група + рядки «Замовлення» + статус KeyCRM 44; два товари, ПОЛУТОН, ТЕРМІНОВО, файли під колір', () => {
+  const env = setup();
+  env.ctx.bot_dsSetMode_('робочий');
+  env.setNow('2026-10-07T08:00:00Z');
+  env.kc.orders.push(order(47002, [
+    P('Футболка Monoclo Formula 1 Christmas Tree - Білий / M'),
+    P('Худі Monoclo F1 Happy Holidays - Чорний / XL / Фліс (утеплений)')
+  ], { status_id: 46, payment_status: 'not_paid', source_id: 198, tags: [{ name: '😈 ПРІОРІТЕТ 😈' }] }));
+  const out = env.ctx.bot_dispatchRun();
+  assert.match(out, /#47002: надіслано №3401, 3402/);
+
+  const group = env.tg.sent.filter(s => String(s.chat_id) === String(GROUP));
+  const first = group.find(s => s.method === 'sendMediaGroup' && s.caption);
+  assert.ok(first, 'два різні фото — альбомом');
+  assert.equal(Number(first.message_thread_id), ORD_T);
+  assert.equal(first.caption, '3401. Принт F1 TREE\nФутболка біла\nM\nПринт позаду\n\n' +
+    '3402. Принт f1 holidays + f1 logo pered\nХуді чорне з флісом\nXL\nПринт як на візуалі\n‼️ПОЛУТОН\n\n20451618187002\n❗️ТЕРМІНОВО');
+  assert.deepEqual(group.filter(s => s.method === 'sendDocument').map(s => s.document + ' · ' + s.caption),
+    ['F1-TREE-B.png · 3401 · на білу річ', 'F1-HOLIDAYS-W.png · 3402 · на чорну річ', 'F1-LOGO-PERED.png · 3402 · на чорну річ']);
+
+  const rows = env.ctx.bot_readOrders().filter(o => o.no >= 3401);
+  assert.deepEqual(JSON.parse(JSON.stringify(rows.map(r => [r.no, r.type, r.color, r.size, r.ttn, r.cost, r.status]))), [
+    [3401, 'Футболка', 'Білий', 'M', '20451618187002', 420, 'В роботі'],
+    [3402, 'Худі фліс', 'Чорний', 'XL', '20451618187002', 740, 'В роботі']
+  ]);
+  assert.deepEqual(JSON.parse(JSON.stringify(env.kc.puts)), [{ path: '/order/47002', body: { status_id: 44 } }]);
+
+  const n = env.tg.sent.length;
+  env.ctx.bot_dispatchRun();
+  assert.equal(env.tg.sent.length, n, 'статус уже 44 і є в журналі — повтору немає');
+});
+
+test('Вручну: товару немає в «Мапі» / рядок не перевірено → лише повідомлення власнику; ТТН уже в таблиці → не дублюємо', () => {
+  const env = setup();
+  env.ctx.bot_dsSetMode_('робочий');
+  env.setNow('2026-10-07T08:00:00Z');
+  env.kc.orders.push(order(47003, [P('Худі Monoclo Infiniti FX37 - Чорний / M / Фліс (утеплений)')]));
+  env.kc.orders.push(order(47004, [P('Футболка Monoclo Formula 1 Christmas Tree - Чорний / L')], { shipping: { tracking_code: '20450000000001' } }));
+  env.kc.orders.push(order(47005, [P('Футболка Monoclo Formula 1 Christmas Tree - Чорний / L')], { created_at: '2026-10-06T10:00:00.000000Z' }));
+  env.ctx.bot_dispatchRun();
+  const owner = env.tg.sent.filter(s => String(s.chat_id) === String(OWNER)).map(s => s.text);
+  assert.equal(owner.length, 1);
+  assert.match(owner[0], /#47003<\/b> треба подати на друк вручну.*Infiniti FX37.*немає в «Мапі принтів»/);
+  assert.equal(env.tg.sent.filter(s => String(s.chat_id) === String(GROUP)).length, 0);
+  assert.equal(env.kc.puts.length, 0);
+  const log = env.rows('Автоподача').map(r => r[1] + ' ' + r[3]);
+  assert.deepEqual(log, ['47003 вручну', '47004 вже в таблиці']);           // 47005 створено до запуску — не чіпаємо
+  env.ctx.bot_dispatchRun();
+  assert.equal(env.tg.sent.filter(s => String(s.chat_id) === String(OWNER)).length, 1, 'повідомлення «вручну» — один раз');
+});
+
+test('Вимкнено або без ключа — тиша', () => {
+  const env = setup();
+  env.ctx.bot_dsSetMode_('вимкнено');
+  env.kc.orders.push(order(47006, [P('Футболка Monoclo Formula 1 Christmas Tree - Чорний / L')]));
+  env.props.DISPATCH_LAST_TS = '0';
+  env.ctx.bot_dispatchTick();
+  assert.equal(env.tg.sent.length, 0);
+  assert.equal((env.state.kcCalls || []).length, 0);
+});

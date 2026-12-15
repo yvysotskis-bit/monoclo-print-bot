@@ -1,0 +1,136 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { loadBot } = require('./helpers');
+const B = loadBot();
+const J = x => JSON.parse(JSON.stringify(x));
+
+const shopPic = u => ({ thumbnail: 'https://morningstar.api.keycrm.app/file-storage/remote?url=' + encodeURIComponent(u) });
+const prod = (name, extra) => Object.assign({ name, sku: 'SK1', quantity: 1, picture: shopPic('https://cdn.shopify.com/x/' + encodeURIComponent(name) + '.jpg'), properties: [], comment: null }, extra || {});
+
+const MAP = [
+  { print: 'F1 TREE', product: 'Футболка Monoclo Formula 1 Christmas Tree', check: 'ок', placement: 'позаду', notes: '', others: '', ids: ['idTreeW_____________1', 'idTreeB_____________1'] },
+  { print: 'glases', product: 'Футболка Monoclo Verstappen Glasses', check: 'ок', placement: 'позаду', notes: 'ПОЛУТОН', others: '', ids: ['idGlases____________1'] },
+  { print: 'simply lovely', product: 'Худі Monoclo Verstappen Simply Lovely', check: 'ок', placement: 'як на візуалі (перед+зад)', notes: 'ДВА', others: '', ids: ['idSlB_______________1', 'idSlFrontB__________1'] },
+  { print: 'NORRIS KISS (W)', product: 'Худі Monoclo Infiniti FX37', check: 'перевірити товар', placement: 'позаду', notes: '', others: '', ids: ['idNorris____________1'] },
+  { print: 'FC BARCA (PERED) W - ПЕРЕД', product: 'Худі Monoclo Camp Nou', check: 'ок', placement: 'як на візуалі (перед+зад)', notes: '', others: '', ids: ['idBarcaW____________1', 'idCampW_____________1'] },
+  { print: 'camp nou + FC BARCA', product: 'Худі Monoclo Camp Nou', check: 'ок', placement: 'як на візуалі (перед+зад)', notes: '', others: '', ids: ['idCampB_____________1', 'idBarcaB____________1'] }
+];
+
+test('Назва товару KeyCRM → назва Shopify, тип, колір, розмір', () => {
+  const t = B.bot_dsItemInfo(prod('Футболка Monoclo Anfield - Чорний / XL'));
+  assert.equal(t.kind, 'print'); assert.equal(t.title, 'Футболка Monoclo Anfield'); assert.equal(t.type, 'Футболка');
+  assert.equal(t.color, 'Чорний'); assert.equal(t.size, 'XL');
+  assert.equal(t.picture, 'https://cdn.shopify.com/x/' + encodeURIComponent('Футболка Monoclo Anfield - Чорний / XL') + '.jpg');
+  const h = B.bot_dsItemInfo(prod('Худі Monoclo F1 Happy Holidays - Чорний / M / Фліс (утеплений)'));
+  assert.equal(h.type, 'Худі фліс'); assert.equal(h.size, 'M');
+  assert.equal(B.bot_dsItemInfo(prod('Худі Monoclo X - Білий / L / Без флісу')).type, 'Худі не утеплене');
+  assert.equal(B.bot_dsItemInfo(prod('Худі Monoclo X - Білий / L')).kind, 'unknown');           // невідомо, фліс чи ні
+  // властивості варіанта з KeyCRM, коли в назві немає « - »
+  const v = B.bot_dsItemInfo(prod('Футболка Monoclo NAVI', { properties: [{ name: 'Variant', value: 'Білий / S' }] }));
+  assert.equal(v.color, 'Білий'); assert.equal(v.size, 'S');
+});
+
+test('Кепки й графітові речі не подаються; аксесуари пропускаються; індивідуальні — вручну', () => {
+  assert.equal(B.bot_dsItemInfo(prod('Кепка Red Bull Racing Washed Graphite')).kind, 'excluded');
+  assert.equal(B.bot_dsItemInfo(prod('Кепка з вишивкою Monoclo F1')).kind, 'excluded');
+  assert.equal(B.bot_dsItemInfo(prod('Футболка Monoclo Formula 1 Happy Holidays Drivers - Графітовий / S')).kind, 'excluded');
+  assert.equal(B.bot_dsItemInfo(prod('Худі Monoclo F1 Happy Holidays - Графітовий / M / Фліс (утеплений)')).kind, 'excluded');
+  assert.equal(B.bot_dsItemInfo(prod('Стікерпак Monoclo «Для водія» — Подарунок барабана')).kind, 'skip');
+  assert.equal(B.bot_dsItemInfo(prod('Листівка Monoclo «З Новим роком» (Ялинка)')).kind, 'skip');
+  assert.equal(B.bot_dsItemInfo(prod('Індивідуальний магніт | Monoclo Racing')).kind, 'skip');
+  assert.equal(B.bot_dsItemInfo(prod('Індивідуальний Принт Monoclo', { sku: 'IND-MC-TS-14' })).kind, 'custom');
+  assert.equal(B.bot_dsItemInfo(prod('Худі індивідуальний MonoClo Без Флісу', { sku: 'noflis03' })).kind, 'custom');
+});
+
+test('Мапа: беремо лише перевірені рядки, рядки одного товару зливаються', () => {
+  const idx = B.bot_dsMapIndex(MAP);
+  assert.ok(idx[B.bot_dsKey('Футболка Monoclo Formula 1 Christmas Tree')]);
+  assert.equal(idx[B.bot_dsKey('Худі Monoclo Infiniti FX37')], undefined);          // «перевірити товар» — не беремо
+  assert.equal(idx[B.bot_dsKey('Худі Monoclo Camp Nou')].ids.length, 4);
+  assert.deepEqual(J(B.bot_dsIds('1QnWAthR44XcPPm8FIE1cu1re00pcJMAh, 1nKiP-aC3eWT4DfNDlG_fazGEinTexac0')),
+    ['1QnWAthR44XcPPm8FIE1cu1re00pcJMAh', '1nKiP-aC3eWT4DfNDlG_fazGEinTexac0']);
+});
+
+test('Вибір файлів під колір речі (W — для чорної, B — для білої)', () => {
+  const F = (...names) => names.map((n, i) => ({ id: 'id' + i, name: n }));
+  const pick = (files, color) => { const r = J(B.bot_dsPickFiles(files, color)); return r.error ? r.error : r.files.map(f => f.name); };
+  assert.deepEqual(pick(F('F1-TREE-w.png', 'F1-TREE-B.png'), 'Чорний'), ['F1-TREE-w.png']);
+  assert.deepEqual(pick(F('F1-TREE-w.png', 'F1-TREE-B.png'), 'Білий'), ['F1-TREE-B.png']);
+  // лого спереду без позначки — і для чорної, і для білої
+  assert.deepEqual(pick(F('F1-HOLIDAYS-W.png', 'F1-HOLIDAYS-B.png', 'F1-LOGO-PERED.png'), 'Білий'), ['F1-HOLIDAYS-B.png', 'F1-LOGO-PERED.png']);
+  // файл без позначки, у якого є B-двійник, — це W-версія
+  assert.deepEqual(pick(F('PORSCHE PINK  PIG.png', 'PORSCHE PINK  PIG - B.png'), 'Білий'), ['PORSCHE PINK  PIG - B.png']);
+  assert.deepEqual(pick(F('PORSCHE PINK  PIG.png', 'PORSCHE PINK  PIG - B.png'), 'Чорний'), ['PORSCHE PINK  PIG.png']);
+  // «BLACK»/«WHITE» усередині назви
+  assert.deepEqual(pick(F('SENNA WHITE.png', 'SENNA BLACK norm.png'), 'Чорний'), ['SENNA WHITE.png']);
+  assert.deepEqual(pick(F('buenos_dias(WHITE).png', 'buenos_dias(BLACK).png'), 'Білий'), ['buenos_dias(BLACK).png']);
+  // кольоровий файл без позначок — на будь-яку річ
+  assert.deepEqual(pick(F('glases.png'), 'Білий'), ['glases.png']);
+  // є лише W-файл, а річ біла → вручну
+  assert.match(pick(F('IDEAL-RB-W.png'), 'Білий'), /немає файлу для білої/);
+  assert.match(pick(F('IDEAL-RB-W.png'), 'Сірий'), /немає правила/);
+});
+
+test('Підпис для групи розбирається ботом так само, як підпис менеджера', () => {
+  const idx = B.bot_dsMapIndex(MAP);
+  const tee = B.bot_dsItemInfo(prod('Футболка Monoclo Verstappen Glasses - Білий / M'));
+  const hoodie = B.bot_dsItemInfo(prod('Худі Monoclo Verstappen Simply Lovely - Білий / XL / Фліс (утеплений)'));
+  const caption = B.bot_dsCaption([
+    B.bot_dsItemLines(3401, idx[tee.key], tee),
+    B.bot_dsItemLines(3402, idx[hoodie.key], hoodie)
+  ], '20451618182643', true);
+  assert.equal(caption,
+    '3401. Принт glases\nФутболка біла\nM\nПринт позаду\n‼️ПОЛУТОН\n\n' +
+    '3402. Принт simply lovely ‼️ДВА\nХуді біле з флісом\nXL\nПринт як на візуалі\n\n20451618182643\n❗️ТЕРМІНОВО');
+  const parsed = J(B.bot_parseOrderMessage(caption));
+  assert.equal(parsed.length, 2);
+  assert.deepEqual(parsed.map(p => [p.no, p.type, p.color, p.size, p.placement, p.ttn, p.prints, p.issues.length]), [
+    [3401, 'Футболка', 'Білий', 'M', 'Позаду', '20451618182643', 1, 0],
+    [3402, 'Худі фліс', 'Білий', 'XL', 'Як на візуалі', '20451618182643', 2, 0]
+  ]);
+});
+
+test('Рішення по замовленню: подати / пропустити / вручну', () => {
+  const idx = B.bot_dsMapIndex(MAP);
+  const order = (products, extra) => Object.assign({ id: 47414, status_id: 1, payment_status: 'paid', source_id: 212,
+    created_at: '2026-12-16T10:00:00.000000Z', shipping: { tracking_code: '20451618182643' }, tags: [], products }, extra || {});
+
+  let p = J(B.bot_dsPlan(order([prod('Футболка Monoclo Formula 1 Christmas Tree - Чорний / L'), prod('Кепка Washed Grey'),
+    prod('Стікерпак Monoclo «Для водія»')]), idx));
+  assert.equal(p.action, 'post'); assert.equal(p.items.length, 1); assert.equal(p.urgent, false);
+  assert.deepEqual(p.excluded, ['Кепка Washed Grey (кепка)']);
+
+  p = J(B.bot_dsPlan(order([prod('Футболка Monoclo Formula 1 Christmas Tree - Чорний / L', { quantity: 2 })], { tags: [{ name: '😈 ПРІОРІТЕТ 😈' }] }), idx));
+  assert.equal(p.items.length, 2); assert.equal(p.urgent, true);
+
+  p = J(B.bot_dsPlan(order([prod('Кепка Washed Grey'), prod('Футболка Monoclo X - Графітовий / M')]), idx));
+  assert.equal(p.action, 'skip');
+
+  p = J(B.bot_dsPlan(order([prod('Футболка Monoclo Невідомий Принт - Чорний / M'), prod('Футболка Monoclo Formula 1 Christmas Tree - Чорний / L')]), idx));
+  assert.equal(p.action, 'manual'); assert.match(p.reason, /немає в «Мапі принтів»/);
+
+  p = J(B.bot_dsPlan(order([prod('Худі Monoclo Infiniti FX37 - Чорний / M / Фліс (утеплений)')]), idx));
+  assert.equal(p.action, 'manual');                                               // рядок «перевірити товар»
+
+  p = J(B.bot_dsPlan(order([prod('Футболка Monoclo Formula 1 Christmas Tree - Чорний / L')], { shipping: { tracking_code: null } }), idx));
+  assert.equal(p.action, 'manual'); assert.equal(p.reason, 'немає ТТН');
+});
+
+test('Тригер: «Готово до друку» або оплачене замовлення з сайту з ТТН після дати запуску', () => {
+  const cfg = { readyStatusId: 46, autoSources: [212, 216], sinceMs: Date.parse('2026-12-16T00:00:00Z') };
+  const o = x => Object.assign({ status_id: 1, payment_status: 'paid', source_id: 212, created_at: '2026-12-16T10:00:00.000000Z', shipping: { tracking_code: '20451618182643' } }, x);
+  assert.equal(B.bot_dsTrigger(o({}), cfg), 'paid');
+  assert.equal(B.bot_dsTrigger(o({ status_id: 46, payment_status: 'not_paid', source_id: 198 }), cfg), 'ready');
+  assert.equal(B.bot_dsTrigger(o({ payment_status: 'part_paid' }), cfg), '');       // передоплата 200 — через менеджера
+  assert.equal(B.bot_dsTrigger(o({ source_id: 198 }), cfg), '');                   // Instagram — через менеджера
+  assert.equal(B.bot_dsTrigger(o({ shipping: { tracking_code: null } }), cfg), '');
+  assert.equal(B.bot_dsTrigger(o({ created_at: '2026-12-15T10:00:00.000000Z' }), cfg), '');   // старі не чіпаємо
+  assert.equal(B.bot_dsTrigger(o({ status_id: 44 }), cfg), '');                    // уже передано на друк
+});
+
+test('Наступний № і години роботи', () => {
+  assert.equal(B.bot_dsNextNo([{ no: 3385 }, { no: '' }, { no: 3400 }]), 3401);
+  assert.equal(B.bot_dsInHours('08:00-21:00', 7 * 60 + 59), false);
+  assert.equal(B.bot_dsInHours('08:00-21:00', 8 * 60), true);
+  assert.equal(B.bot_dsInHours('', 3 * 60), true);
+});

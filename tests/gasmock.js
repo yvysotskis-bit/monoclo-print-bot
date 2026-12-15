@@ -98,7 +98,14 @@ function newEnv(opts) {
   const respond = (obj) => ({ getResponseCode: () => 200, getContentText: () => JSON.stringify(obj) });
   const UrlFetchApp = {
     fetch(url, o) {
-      const payload = o && o.payload ? JSON.parse(o.payload) : {};
+      const payload = o && o.payload ? (typeof o.payload === 'string' ? JSON.parse(o.payload) : o.payload) : {};
+      if (/openapi\.keycrm\.app/.test(url)) {                     // KeyCRM: обробник задає тест (opts.keycrm або env.keycrm)
+        const kc = state.keycrm || opts.keycrm;
+        state.kcCalls = (state.kcCalls || []).concat([{ method: (o && o.method) || 'get', url, payload }]);
+        const r = kc ? kc((o && o.method) || 'get', String(url).replace('https://openapi.keycrm.app/v1', ''), payload) : null;
+        if (r && r.__code) return { getResponseCode: () => r.__code, getContentText: () => JSON.stringify(r) };
+        return respond(r || {});
+      }
       if (/telegram\.org\/file\//.test(url)) return { getResponseCode: () => 200, getBlob: () => mkBlob(state.nextFile) };
       if (state.netFail && state.netFail(url, o)) throw new Error(state.netFailMessage || ('Exception: Address unavailable: ' + url));
       let m = String(url).match(/api\.telegram\.org\/bot[^/]+\/(\w+)/);
@@ -112,6 +119,8 @@ function newEnv(opts) {
           case 'answerCallbackQuery': tg.answers.push(payload); return respond({ ok: true, result: true });
           case 'deleteMessage': tg.deletes.push(payload); return respond({ ok: true, result: true });
           case 'getFile': return respond({ ok: true, result: { file_path: 'docs/file' } });
+          case 'sendPhoto': case 'sendDocument': { const id = tg.nextId++; const msg = { message_id: id, date: Math.floor(Date.now() / 1000), chat: { id: Number(payload.chat_id), type: 'supergroup' }, message_thread_id: payload.message_thread_id ? Number(payload.message_thread_id) : undefined, caption: payload.caption }; tg.sent.push(Object.assign({ method, message_id: id }, payload, { document: payload.document ? payload.document.getName() : undefined })); return respond({ ok: true, result: msg }); }
+          case 'sendMediaGroup': { const res = payload.media.map(m => { const id = tg.nextId++; tg.sent.push(Object.assign({ method, message_id: id, chat_id: payload.chat_id, message_thread_id: payload.message_thread_id }, m)); return { message_id: id, date: Math.floor(Date.now() / 1000), chat: { id: Number(payload.chat_id), type: 'supergroup' }, message_thread_id: payload.message_thread_id, caption: m.caption }; }); return respond({ ok: true, result: res }); }
           case 'getMe': return respond({ ok: true, result: { id: 1, username: 'monoclo_test_bot' } });
           case 'getWebhookInfo': return respond({ ok: true, result: { url: '' } });
           case 'getUpdates': { const off = payload.offset || 0; const res = tg.pending.filter(u => u.update_id >= off); return respond({ ok: true, result: res }); }
@@ -143,7 +152,8 @@ function newEnv(opts) {
       parseCsv: (t, d) => t.trim().split('\n').map(l => l.split(d || ','))
     },
     Session: noop(), Logger: { log() {} }, MimeType: { GOOGLE_SHEETS: 'sheet' },
-    DriveApp: { getFileById: (id) => ({ getParents: () => ({ hasNext: () => false }), getBlob: () => ({ getDataAsString: () => { if (!(opts.driveFiles || {})[id]) throw new Error('Немає доступу до файлу ' + id); return opts.driveFiles[id]; } }) }), getRootFolder: () => folder, getFolderById: () => folder },
+    CacheService: { getScriptCache: () => ({ get: k => (state.cache || {})[k] || null, put: (k, v) => { state.cache = state.cache || {}; state.cache[k] = v; } }) },
+    DriveApp: { getFileById: (id) => ({ getName: () => { const n = (opts.driveNames || {})[id]; if (!n) throw new Error('Немає файлу ' + id); return n; }, getParents: () => ({ hasNext: () => false }), getBlob: () => ({ getName: () => (opts.driveNames || {})[id] || id, getDataAsString: () => { if (!(opts.driveFiles || {})[id]) throw new Error('Немає доступу до файлу ' + id); return opts.driveFiles[id]; } }) }), getRootFolder: () => folder, getFolderById: () => folder },
     ScriptApp: { getProjectTriggers: () => [], newTrigger: () => noop(), deleteTrigger() {} }
   };
   g.SpreadsheetApp.getUi = () => ({ alert() {}, prompt: () => noop(), createMenu: () => noop(), Button: {}, ButtonSet: {} });
