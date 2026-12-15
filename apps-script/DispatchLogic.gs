@@ -53,6 +53,7 @@ function bot_dsItemInfo(p) {
   if (BOT_DS_CAP_RE_.test(name)) { res.kind = 'excluded'; res.reason = 'кепка'; return res; }
   if (BOT_DS_SKIP_RE_.test(name)) { res.kind = 'skip'; return res; }
   if (BOT_DS_CUSTOM_RE_.test(name) || BOT_DS_CUSTOM_RE_.test(sku)) { res.kind = 'custom'; return res; }
+  if (/подарунок\s+барабан/i.test(name)) { res.kind = 'unknown'; res.reason = 'подарунок барабана — принт щоразу інший, подайте вручну'; return res; }
 
   var t = sp.title.toLowerCase();
   if (/зіп|zip/.test(t)) { res.kind = 'unknown'; res.reason = 'зіп-худі'; return res; }

@@ -40,6 +40,7 @@ test('Кепки й графітові речі не подаються; акс�
   assert.equal(B.bot_dsItemInfo(prod('Листівка Monoclo «З Новим роком» (Ялинка)')).kind, 'skip');
   assert.equal(B.bot_dsItemInfo(prod('Індивідуальний магніт | Monoclo Racing')).kind, 'skip');
   assert.equal(B.bot_dsItemInfo(prod('Індивідуальний Принт Monoclo', { sku: 'IND-MC-TS-14' })).kind, 'custom');
+  assert.match(B.bot_dsItemInfo(prod('Худі з принтом — Подарунок барабана - Чорний / L')).reason, /барабана/);
   assert.equal(B.bot_dsItemInfo(prod('Худі індивідуальний MonoClo Без Флісу', { sku: 'noflis03' })).kind, 'custom');
 });
 
