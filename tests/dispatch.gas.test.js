@@ -205,6 +205,20 @@ test('Принт-хаб: «Подати в групу» — робочий ре�
   assert.ok(env.tg.sent.some(s => /#47999<\/b> з Принт-хабу не подано/.test(s.text || '')));
 });
 
+test('Робочий режим: листівка в тому ж підписі окремим номером, без файлу; рядок «Листівка» в таблиці', () => {
+  const env = setup();
+  env.ctx.bot_dsSetMode_('робочий');
+  env.setNow('2026-10-07T08:00:00Z');
+  env.kc.orders.push(order(47030, [P('Футболка Monoclo Formula 1 Christmas Tree - Чорний / L'), P('Листівка Monoclo «З Новим роком» (Ялинка)')]));
+  assert.match(env.ctx.bot_dispatchRun(), /#47030: надіслано №3401, 3402/);
+  const group = env.tg.sent.filter(s => String(s.chat_id) === String(GROUP));
+  const photo = group.find(s => s.method === 'sendPhoto' || s.method === 'sendMediaGroup');
+  assert.match(photo.caption, /3401\. Принт F1 TREE\nФутболка чорна\nL\nПринт позаду\n\n3402\. Листівка Ялинка\n\n20451618187030/);
+  assert.deepEqual(group.filter(s => s.method === 'sendDocument').map(s => s.document), ['F1-TREE-w.png']);
+  const rows = env.ctx.bot_readOrders().filter(o => o.ttn === '20451618187030');
+  assert.deepEqual(JSON.parse(JSON.stringify(rows.map(o => [o.no, o.type]))), [[3401, 'Футболка'], [3402, 'Листівка']]);
+});
+
 test('Принт-хаб: продажі за 30 днів раз на добу', () => {
   const env = setup();
   env.props.HUB_URL = 'https://hub.test/'; env.props.HUB_KEY = 'k';

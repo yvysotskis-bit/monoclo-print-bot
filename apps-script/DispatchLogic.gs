@@ -51,6 +51,8 @@ function bot_dsItemInfo(p) {
     qty: Math.max(1, Number(p && p.quantity) || 1), picture: bot_dsPictureUrl(p && p.picture), comment: bot_trim(p && p.comment) };
 
   if (BOT_DS_CAP_RE_.test(name)) { res.kind = 'excluded'; res.reason = 'кепка'; return res; }
+  var extra = bot_dsExtraLabel(name);
+  if (extra) { res.kind = 'extra'; res.label = extra; return res; }   // стікерпак / листівка / шкарпетки їдуть у тій самій посилці
   if (BOT_DS_SKIP_RE_.test(name)) { res.kind = 'skip'; return res; }
   if (BOT_DS_CUSTOM_RE_.test(name) || BOT_DS_CUSTOM_RE_.test(sku)) { res.kind = 'custom'; return res; }
   if (/подарунок\s+барабан/i.test(name)) { res.kind = 'unknown'; res.reason = 'подарунок барабана — принт щоразу інший, подайте вручну'; return res; }
@@ -69,6 +71,24 @@ function bot_dsItemInfo(p) {
   if (color === 'Графітовий') { res.kind = 'excluded'; res.reason = 'графітовий колір'; return res; }
   res.kind = 'print';
   return res;
+}
+
+/**
+ * Супутні речі, які виробництво кладе в ту саму посилку, як їх пише менеджер у чаті:
+ * «Стікерпак Monoclo «Для водія» — Подарунок барабана» → «Стікерпак Для водія»,
+ * «Листівка Monoclo «З Новим роком» (Ялинка)» → «Листівка Ялинка»,
+ * «Шкарпетки Monoclo — Подарунок - Новорічні темно-сині» → «Шкарпетки новорічні темно-сині». Інше → ''.
+ */
+function bot_dsExtraLabel(name) {
+  var parts = String(name || '').split(' - ');
+  var base = bot_trim(parts[0]), variant = bot_trim(parts.slice(1).join(' '));
+  var type = /^стік[еи]рпак/i.test(base) ? 'Стікерпак' : /^листівк/i.test(base) ? 'Листівка' : /^шкарпетк/i.test(base) ? 'Шкарпетки' : '';
+  if (!type) return '';
+  var rest = base.replace(/^\S+\s*/, '').replace(/\s*[—–-]\s*подарунок.*$/i, '').replace(/monoclo/ig, '');
+  var paren = rest.match(/\(([^)]+)\)/), quote = rest.match(/«([^»]+)»/);
+  var label = paren ? paren[1] : quote ? quote[1] : rest.replace(/[«»"]/g, '');
+  if (type === 'Шкарпетки') label = (variant || label).replace(/\//g, ' ').toLowerCase();
+  return bot_trim((type + ' ' + label).replace(/\s+/g, ' '));
 }
 
 /**
@@ -202,6 +222,11 @@ function bot_dsItemLines(no, entry, item) {
   return lines.filter(Boolean);
 }
 
+/** Блок супутньої речі: «3426. Стікерпак Для водія» (+ коментар). */
+function bot_dsExtraLines(no, item) {
+  return [no + '. ' + item.label, item.comment ? 'Коментар: ' + item.comment : ''].filter(Boolean);
+}
+
 /** Повний підпис: позиції підряд, спільна ТТН унизу, «❗️ТЕРМІНОВО» для пріоритетних. */
 function bot_dsCaption(blocks, ttn, urgent) {
   var parts = blocks.map(function (b) { return b.join('\n'); });
@@ -240,10 +265,11 @@ function bot_dsTrigger(order, cfg) {
  */
 function bot_dsPlan(order, mapIdx) {
   var ttn = bot_dsTtn(order);
-  var items = [], excluded = [], problems = [];
+  var items = [], excluded = [], problems = [], extras = [];
   ((order && order.products) || []).forEach(function (p) {
     var it = bot_dsItemInfo(p);
     if (it.kind === 'skip') return;
+    if (it.kind === 'extra') { for (var e = 0; e < it.qty; e++) extras.push({ item: it, extra: true }); return; }
     if (it.kind === 'excluded') { excluded.push(it.name + ' (' + it.reason + ')'); return; }
     if (it.kind === 'custom') { problems.push('індивідуальний принт «' + it.name + '»'); return; }
     if (it.kind === 'unknown') { problems.push('«' + it.name + '»: ' + (it.reason || 'не розпізнано')); return; }
@@ -255,6 +281,8 @@ function bot_dsPlan(order, mapIdx) {
     for (var q = 0; q < it.qty; q++) items.push({ item: it, entry: entry });
   });
   if (problems.length) return { action: 'manual', reason: problems.join('; '), excluded: excluded };
+  // супутні речі йдуть після принтів; самі по собі (без кепок/графіту, які подаються окремо) — теж подаємо
+  if (items.length || !excluded.length) items = items.concat(extras);
   if (!items.length) return { action: 'skip', reason: excluded.length ? 'лише ' + excluded.join(', ') : 'немає речей для друку', excluded: excluded };
   if (!bot_isTtn(ttn)) return { action: 'manual', reason: 'немає ТТН', excluded: excluded };
   return { action: 'post', items: items, excluded: excluded, urgent: bot_dsIsUrgent(order), ttn: ttn };
