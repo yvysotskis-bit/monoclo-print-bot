@@ -162,6 +162,49 @@ test('Принт-хаб: подачі й «вручну» записуються
   assert.match(env.ctx.bot_dispatchRun(), /#47012: тест/);
 });
 
+test('Принт-хаб: «Подати в групу» — робочий режим лише для цього замовлення, у будь-яку годину; помилка повертає в чергу', () => {
+  const env = setup();
+  env.props.HUB_URL = 'https://hub.test/'; env.props.HUB_KEY = 'k';
+  const calls = []; let submit = ['47020'];
+  env.ctx.bot_hub = (method, path, body) => {
+    calls.push({ method, path, body });
+    if (path === '/api/map') return { ok: true, rows: [] };
+    if (path === '/api/submit') return { ok: true, orders: submit };
+    if (path === '/api/retry') return { ok: true, orders: [] };
+    return { ok: true, saved: 1 };
+  };
+  const kc = env.state.keycrm;
+  env.state.keycrm = (method, path, body) => {
+    const m = method === 'get' && path.match(/^\/order\/(\d+)\?/);
+    if (m) { const o = env.kc.orders.find(x => x.id === Number(m[1])); return o || { __code: 404, message: 'not found' }; }
+    return kc(method, path, body);
+  };
+  env.ctx.bot_dsSetMode_('тест');
+  env.setNow('2026-10-07T21:30:00Z');                                   // 00:30 за Києвом — поза годинами автоподачі
+  env.kc.orders.push(order(47020, [P('Футболка Monoclo Formula 1 Christmas Tree - Чорний / L')]));
+  env.ctx.bot_dispatchTick();
+  const group = env.tg.sent.filter(s => String(s.chat_id) === String(GROUP));
+  assert.ok(group.some(s => s.method === 'sendPhoto' && /^3401\. Принт F1 TREE/.test(s.caption)), 'візуал у групі без позначки ТЕСТ');
+  assert.deepEqual(group.filter(s => s.method === 'sendDocument').map(s => s.document), ['F1-TREE-w.png']);
+  assert.equal(env.ctx.bot_readOrders().length, 2, 'рядок у «Замовленнях»');
+  assert.deepEqual(env.kc.puts.map(p => p.body.status_id), [44]);
+  const rep = calls.filter(c => c.path === '/api/dispatches').map(c => c.body.rows[0]);
+  assert.deepEqual(rep.map(r => [r.order_id, r.mode, r.result]), [['47020', 'робочий', 'надіслано']]);
+  assert.equal(rep[0].items[0].kind, 'print');
+  assert.equal(env.ctx.bot_dsMode_(), 'тест', 'режим не змінився');
+  // хаб ще раз надіслав той самий запит — дубля в групі немає (ТТН уже в таблиці)
+  const n = group.length;
+  env.ctx.bot_dispatchTick();
+  assert.equal(env.tg.sent.filter(s => String(s.chat_id) === String(GROUP)).length, n);
+  // замовлення не знайдено → у хаб «вручну» з причиною, власнику попередження
+  submit = ['47999']; calls.length = 0;
+  env.ctx.bot_dispatchTick();
+  const bad = calls.filter(c => c.path === '/api/dispatches').map(c => c.body.rows[0]);
+  assert.deepEqual(bad.map(r => [r.order_id, r.result]), [['47999', 'вручну']]);
+  assert.match(bad[0].details, /не вдалося подати з хабу/);
+  assert.ok(env.tg.sent.some(s => /#47999<\/b> з Принт-хабу не подано/.test(s.text || '')));
+});
+
 test('Принт-хаб: продажі за 30 днів раз на добу', () => {
   const env = setup();
   env.props.HUB_URL = 'https://hub.test/'; env.props.HUB_KEY = 'k';

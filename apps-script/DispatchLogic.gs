@@ -88,13 +88,13 @@ function bot_hubSalesRows(orders, sources) {
   return Object.keys(acc).map(function (t) { return { title: t, n: acc[t] }; });
 }
 
-/** Позиції замовлення для журналу подач у Принт-хабі: [{title, name, color, size}] без пакування й інших «skip». */
+/** Позиції замовлення для журналу подач у Принт-хабі: [{title, name, color, size, qty, kind}] без пакування й інших «skip». */
 function bot_hubDispatchItems(order) {
   var out = [];
   ((order && order.products) || []).forEach(function (p) {
     var it = bot_dsItemInfo(p);
     if (it.kind === 'skip') return;
-    out.push({ title: it.title, name: it.name, color: it.color, size: it.size, qty: it.qty });
+    out.push({ title: it.title, name: it.name, color: it.color, size: it.size, qty: it.qty, kind: it.kind });
   });
   return out;
 }
