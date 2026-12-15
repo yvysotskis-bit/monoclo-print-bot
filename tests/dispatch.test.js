@@ -24,7 +24,8 @@ test('Назва товару KeyCRM → назва Shopify, тип, колір,
   const h = B.bot_dsItemInfo(prod('Худі Monoclo F1 Happy Holidays - Чорний / M / Фліс (утеплений)'));
   assert.equal(h.type, 'Худі фліс'); assert.equal(h.size, 'M');
   assert.equal(B.bot_dsItemInfo(prod('Худі Monoclo X - Білий / L / Без флісу')).type, 'Худі не утеплене');
-  assert.equal(B.bot_dsItemInfo(prod('Худі Monoclo X - Білий / L')).kind, 'unknown');           // невідомо, фліс чи ні
+  assert.equal(B.bot_dsItemInfo(prod('Худі Monoclo X - Білий / L')).type, 'Худі фліс');         // товар без вибору «Матеріал» = фліс
+  assert.equal(B.bot_dsItemInfo(prod('Худі Monoclo X')).kind, 'unknown');                       // зовсім без варіанта — невідомо
   // властивості варіанта з KeyCRM, коли в назві немає « - »
   const v = B.bot_dsItemInfo(prod('Футболка Monoclo NAVI', { properties: [{ name: 'Variant', value: 'Білий / S' }] }));
   assert.equal(v.color, 'Білий'); assert.equal(v.size, 'S');
@@ -68,7 +69,8 @@ test('Вибір файлів під колір речі (W — для чорн�
   assert.deepEqual(pick(F('glases.png'), 'Білий'), ['glases.png']);
   // є лише W-файл, а річ біла → вручну
   assert.match(pick(F('IDEAL-RB-W.png'), 'Білий'), /немає файлу для білої/);
-  assert.match(pick(F('IDEAL-RB-W.png'), 'Сірий'), /немає правила/);
+  assert.deepEqual(pick(F('IDEAL-RB-W.png', 'IDEAL-RB-B.png'), 'Сірий'), ['IDEAL-RB-W.png']);   // сіре = як чорне (W)
+  assert.match(pick(F('IDEAL-RB-W.png'), 'Хакі'), /немає правила/);
 });
 
 test('Підпис для групи розбирається ботом так само, як підпис менеджера', () => {
@@ -133,4 +135,20 @@ test('Наступний № і години роботи', () => {
   assert.equal(B.bot_dsInHours('08:00-21:00', 7 * 60 + 59), false);
   assert.equal(B.bot_dsInHours('08:00-21:00', 8 * 60), true);
   assert.equal(B.bot_dsInHours('', 3 * 60), true);
+});
+
+test('Принт-хаб: хаб перемагає «Мапу», рядки бібліотеки для хабу', () => {
+  const hub = B.bot_dsMapIndex([{ print: 'hub print', product: 'Футболка Monoclo Verstappen Glasses', check: 'ок', placement: 'Позаду', notes: '', others: '', ids: ['idHub_______________1'] }]);
+  const sheet = B.bot_dsMapIndex(MAP);
+  const m = J(B.bot_hubMergeIndex(hub, sheet));
+  const k = B.bot_dsKey('Футболка Monoclo Verstappen Glasses');
+  assert.equal(m[k].print, 'hub print');
+  assert.deepEqual(m[k].ids, ['idHub_______________1']);
+  assert.equal(m[B.bot_dsKey('Футболка Monoclo Formula 1 Christmas Tree')].print, 'F1 TREE', 'товари, яких немає в хабі, — з «Мапи»');
+  const rows = J(B.bot_hubLibraryRows([
+    ['Код', 'Назва принта', 'Фарба', 'Тип файлу', 'Ширина, px', 'Висота, px', 'DPI на 29 см', 'DPI на 11 см', 'Розмір, МБ', 'Папка', 'Змінено', 'ID файлу', 'Посилання', 'Назва файлу'],
+    ['MONOCLO-1', 'x', 'W', 'png', 3425, 4000, 300, 791, 1.2, 'Принти / F1', '2026-12-01', 'fileId1', 'https://…', 'MONOCLO-1 - x - W.png'],
+    ['', '', '', '', '', '', '', '', '', '', '', '', '', '']
+  ]));
+  assert.deepEqual(rows, [{ id: 'fileId1', name: 'MONOCLO-1 - x - W.png', folder: 'Принти / F1', width: 3425, height: 4000, size_mb: 1.2 }]);
 });
