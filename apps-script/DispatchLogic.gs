@@ -71,6 +71,17 @@ function bot_dsItemInfo(p) {
   return res;
 }
 
+/** Позиції замовлення для журналу подач у Принт-хабі: [{title, name, color, size}] без пакування й інших «skip». */
+function bot_hubDispatchItems(order) {
+  var out = [];
+  ((order && order.products) || []).forEach(function (p) {
+    var it = bot_dsItemInfo(p);
+    if (it.kind === 'skip') return;
+    out.push({ title: it.title, name: it.name, color: it.color, size: it.size, qty: it.qty });
+  });
+  return out;
+}
+
 /** KeyCRM віддає фото як «…/file-storage/remote?url=<посилання Shopify>» → беремо пряме посилання. */
 function bot_dsPictureUrl(pic) {
   var u = pic && typeof pic === 'object' ? (pic.thumbnail || pic.url || '') : String(pic || '');

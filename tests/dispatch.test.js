@@ -153,3 +153,11 @@ test('Принт-хаб: хаб перемагає «Мапу», рядки бі
   ]));
   assert.deepEqual(rows, [{ id: 'fileId1', name: 'MONOCLO-1 - x - W.png', folder: 'Принти / F1', width: 3425, height: 4000, size_mb: 1.2 }]);
 });
+
+test('Позиції для журналу хабу: без пакування, з кольором і розміром', () => {
+  const items = J(B.bot_hubDispatchItems({ products: [prod('Футболка Monoclo Anfield - Чорний / XL'), prod('Пакування подарункове')] }));
+  assert.equal(items[0].title, 'Футболка Monoclo Anfield');
+  assert.equal(items[0].color, 'Чорний');
+  assert.equal(items[0].size, 'XL');
+  assert.ok(items.length >= 1);
+});
