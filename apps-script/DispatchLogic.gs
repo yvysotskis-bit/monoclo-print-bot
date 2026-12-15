@@ -223,6 +223,27 @@ function bot_dsItemLines(no, entry, item) {
 }
 
 /** Блок супутньої речі: «3426. Стікерпак Для водія» (+ коментар). */
+/**
+ * Які файли надсилати і з яким підписом (Юрій, 16.12): однаковий файл для кількох речей одного замовлення
+ * надсилається один раз — «3432, 3433 · на чорну річ». items: [{ no, ink: 'W'|'B'|'', files: [{id, name}] }].
+ */
+function bot_dsFileSends(items) {
+  var order = [], byId = {};
+  (items || []).forEach(function (x) {
+    var inkText = x.ink === 'W' ? 'на чорну річ' : 'на білу річ';
+    (x.files || []).forEach(function (f) {
+      var s = byId[f.id];
+      if (!s) { s = byId[f.id] = { id: f.id, name: f.name, groups: [] }; order.push(s); }
+      var g = s.groups.filter(function (gg) { return gg.ink === inkText; })[0];
+      if (!g) { g = { ink: inkText, nos: [] }; s.groups.push(g); }
+      if (g.nos.indexOf(x.no) < 0) g.nos.push(x.no);
+    });
+  });
+  return order.map(function (s) {
+    return { id: s.id, name: s.name, label: s.groups.map(function (g) { return g.nos.join(', ') + ' · ' + g.ink; }).join('; ') };
+  });
+}
+
 function bot_dsExtraLines(no, item) {
   return [no + '. ' + item.label, item.comment ? 'Коментар: ' + item.comment : ''].filter(Boolean);
 }

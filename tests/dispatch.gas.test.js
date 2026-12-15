@@ -242,3 +242,14 @@ test('Принт-хаб: продажі за 30 днів раз на добу', 
   assert.equal(sent.length, 0, 'вдруге за день не надсилаємо');
 });
 function J2(x) { return JSON.parse(JSON.stringify(x)); }
+
+test('Робочий режим: два однакові худі — два фото, а спільний файл один раз з обома номерами (Юрій, 16.12)', () => {
+  const env = setup();
+  env.ctx.bot_dsSetMode_('робочий');
+  env.setNow('2026-10-07T08:00:00Z');
+  env.kc.orders.push(order(47031, [P('Футболка Monoclo Formula 1 Christmas Tree - Чорний / M'), P('Футболка Monoclo Formula 1 Christmas Tree - Чорний / L')]));
+  assert.match(env.ctx.bot_dispatchRun(), /#47031: надіслано №3401, 3402/);
+  const group = env.tg.sent.filter(s => String(s.chat_id) === String(GROUP));
+  assert.equal(group.filter(s => s.method === 'sendMediaGroup').length, 2, 'фото на кожну річ');
+  assert.deepEqual(group.filter(s => s.method === 'sendDocument').map(s => s.document + ' · ' + s.caption), ['F1-TREE-w.png · 3401, 3402 · на чорну річ']);
+});
