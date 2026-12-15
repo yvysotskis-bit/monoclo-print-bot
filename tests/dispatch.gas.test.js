@@ -127,3 +127,37 @@ test('Вимкнено або без ключа — тиша', () => {
   assert.equal(env.tg.sent.length, 0);
   assert.equal((env.state.kcCalls || []).length, 0);
 });
+
+test('Принт-хаб: подачі й «вручну» записуються в хаб, «Спробувати ще раз» знову планує замовлення', () => {
+  const env = setup();
+  env.props.HUB_URL = 'https://hub.test/'; env.props.HUB_KEY = 'k';
+  const calls = []; let retry = [];
+  env.ctx.bot_hub = (method, path, body) => {
+    calls.push({ method, path, body });
+    if (path === '/api/map') return { ok: true, rows: [] };
+    if (path === '/api/retry') return { ok: true, orders: retry };
+    return { ok: true, saved: 1 };
+  };
+  env.ctx.bot_dsSetMode_('тест');
+  env.setNow('2026-10-07T08:00:00Z');
+  env.kc.orders.push(order(47010, [P('Футболка Monoclo Formula 1 Christmas Tree - Чорний / L')]));
+  env.kc.orders.push(order(47011, [P('Худі Monoclo Невідомий принт - Чорний / M / Фліс (утеплений)')]));
+  env.ctx.bot_dispatchRun();
+  const posts = calls.filter(c => c.path === '/api/dispatches').map(c => c.body.rows[0]);
+  assert.deepEqual(posts.map(r => [r.order_id, r.result]), [['47010', 'тест'], ['47011', 'вручну']]);
+  assert.equal(posts[0].items[0].title, 'Футболка Monoclo Formula 1 Christmas Tree');
+  assert.equal(posts[0].items[0].size, 'L');
+  assert.ok(env.tg.sent.some(s => /Черга в хабі: https:\/\/hub\.test\/queue/.test(s.text || '')), 'посилання на чергу у сповіщенні');
+  // без повтору — не чіпаємо
+  calls.length = 0;
+  env.ctx.bot_dispatchRun();
+  assert.equal(calls.filter(c => c.path === '/api/dispatches').length, 0);
+  // повтор з хабу
+  retry = ['47011'];
+  env.ctx.bot_dispatchRun();
+  assert.deepEqual(calls.filter(c => c.path === '/api/dispatches').map(c => c.body.rows[0].order_id), ['47011']);
+  // хаб упав — подача не ламається
+  env.ctx.bot_hub = () => { throw new Error('HTTP 502'); };
+  env.kc.orders.push(order(47012, [P('Футболка Monoclo Formula 1 Christmas Tree - Білий / S')]));
+  assert.match(env.ctx.bot_dispatchRun(), /#47012: тест/);
+});
