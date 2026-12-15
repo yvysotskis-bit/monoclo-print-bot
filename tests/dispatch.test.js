@@ -201,3 +201,13 @@ test('Замовлення лише із супутніх речей подає�
   p = J(B.bot_dsPlan(order([prod('Кепка Washed Grey'), prod('Стікерпак Monoclo «Для водія»')]), idx));
   assert.equal(p.action, 'skip');
 });
+
+test('Файли: однаковий файл для кількох речей — один раз, підпис з усіма номерами', () => {
+  const a = { id: 'A', name: 'a-W.png' }, b = { id: 'B', name: 'b-B.png' }, u = { id: 'U', name: 'logo.png' };
+  const r = J(B.bot_dsFileSends([
+    { no: 1, ink: 'W', files: [a, u] }, { no: 2, ink: 'W', files: [a, u] }, { no: 3, ink: 'B', files: [b, u] }
+  ]));
+  assert.deepEqual(r.map(x => x.name + ' · ' + x.label), [
+    'a-W.png · 1, 2 · на чорну річ', 'logo.png · 1, 2 · на чорну річ; 3 · на білу річ', 'b-B.png · 3 · на білу річ'
+  ]);
+});

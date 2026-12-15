@@ -4590,6 +4590,27 @@ function bot_dsItemLines(no, entry, item) {
 }
 
 /** Блок супутньої речі: «3426. Стікерпак Для водія» (+ коментар). */
+/**
+ * Які файли надсилати і з яким підписом (Юрій, 16.12): однаковий файл для кількох речей одного замовлення
+ * надсилається один раз — «3432, 3433 · на чорну річ». items: [{ no, ink: 'W'|'B'|'', files: [{id, name}] }].
+ */
+function bot_dsFileSends(items) {
+  var order = [], byId = {};
+  (items || []).forEach(function (x) {
+    var inkText = x.ink === 'W' ? 'на чорну річ' : 'на білу річ';
+    (x.files || []).forEach(function (f) {
+      var s = byId[f.id];
+      if (!s) { s = byId[f.id] = { id: f.id, name: f.name, groups: [] }; order.push(s); }
+      var g = s.groups.filter(function (gg) { return gg.ink === inkText; })[0];
+      if (!g) { g = { ink: inkText, nos: [] }; s.groups.push(g); }
+      if (g.nos.indexOf(x.no) < 0) g.nos.push(x.no);
+    });
+  });
+  return order.map(function (s) {
+    return { id: s.id, name: s.name, label: s.groups.map(function (g) { return g.nos.join(', ') + ' · ' + g.ink; }).join('; ') };
+  });
+}
+
 function bot_dsExtraLines(no, item) {
   return [no + '. ' + item.label, item.comment ? 'Коментар: ' + item.comment : ''].filter(Boolean);
 }
@@ -4830,7 +4851,7 @@ function bot_dsFiles_(ids) {
 
 /** Візуал(и) з підписом. Повертає перше надіслане повідомлення (з ним працює запис у таблицю). */
 function bot_dsSendVisual_(chatId, thread, pictures, caption) {
-  var pics = pictures.filter(Boolean).filter(function (u, i, a) { return a.indexOf(u) === i; }).slice(0, 10);
+  var pics = pictures.filter(Boolean).slice(0, 10);              // фото на кожну річ, навіть однакові (Юрій, 16.12)
   var base = { chat_id: chatId };
   if (thread) base.message_thread_id = Number(thread);
   if (pics.length > 1) {
@@ -4981,12 +5002,10 @@ function bot_dsPost_(order, plan, mode) {
     var sent = bot_dsSendVisual_(chatId, thread, plan.items.map(function (x) { return x.item.picture; }), shown);   // фото й листівок/стікерпаків (Юрій, 16.12)
     if (live) bot_handleOrderMessage(sent, caption, false);        // той самий розбір, що й для повідомлень менеджера
   }, 60000);
-  var sentFiles = 0;
-  plan.items.forEach(function (x) {
-    if (x.extra) return;
-    var label = x.no + ' · ' + (bot_dsWantInk(x.item.color) === 'W' ? 'на чорну річ' : 'на білу річ');
-    x.files.forEach(function (f) { bot_dsSendFile_(chatId, thread, f.id, label); sentFiles++; });
-  });
+  var sentFiles = 0;                                               // однаковий файл — один раз, з усіма номерами (Юрій, 16.12)
+  bot_dsFileSends(plan.items.filter(function (x) { return !x.extra; }).map(function (x) {
+    return { no: x.no, ink: bot_dsWantInk(x.item.color), files: x.files };
+  })).forEach(function (f) { bot_dsSendFile_(chatId, thread, f.id, f.label); sentFiles++; });
   var nos = plan.items.map(function (x) { return x.no; }).join(', ');
   var details = plan.items.map(function (x) { return x.no + ': ' + x.item.name + (x.extra ? ' (у посилку)' : ' → ' + x.files.map(function (f) { return f.name; }).join(', ')); }).join('\n') +
     (plan.excluded.length ? '\nНе подано (вручну): ' + plan.excluded.join(', ') : '');
