@@ -1,0 +1,246 @@
+/**
+ * DispatchLogic.gs — автоподача на друк: чиста логіка без викликів Google (перевіряється в Node).
+ *
+ * Звідки береться замовлення: KeyCRM (статус «Готово до друку» або оплачене замовлення з сайту з ТТН).
+ * Що робимо: кожну позицію шукаємо в аркуші «Мапа принтів» (за назвою товару Shopify), підбираємо файл
+ * під колір речі (W — для чорної, B — для білої), складаємо підпис у форматі групи виробництва.
+ * Кепки і графітові речі не подаються (Юрій подає їх сам на інше виробництво).
+ */
+
+// ---------- назва товару KeyCRM → назва товару Shopify + варіант ----------
+
+/** «Футболка Monoclo Anfield - Чорний / XL» → {title:'Футболка Monoclo Anfield', variant:['Чорний','XL']} */
+function bot_dsSplitName(name) {
+  var s = bot_trim(name);
+  var i = s.lastIndexOf(' - ');
+  if (i < 0) return { title: s, variant: [] };
+  var v = s.slice(i + 3);
+  if (v.indexOf('/') < 0 && !bot_normColor(v) && !bot_normSize(v)) return { title: s, variant: [] };   // « - » всередині назви
+  return { title: s.slice(0, i).trim(), variant: v.split('/').map(bot_trim).filter(Boolean) };
+}
+
+/** Ключ для порівняння назв: нижній регістр, без лапок і зайвих пробілів. */
+function bot_dsKey(title) {
+  return bot_trim(title).toLowerCase().replace(/[«»"'’ʼ`]/g, '').replace(/[–—]/g, '-').replace(/\s+/g, ' ');
+}
+
+var BOT_DS_SKIP_RE_ = /стік[еи]р|листівк|магніт|сертифікат|ялинк|подарунков|пакуванн|коробк|наліпк|брелок|чохол/i;
+var BOT_DS_CAP_RE_ = /кепк|бейсболк|панам|шапк|cap\b/i;
+var BOT_DS_CUSTOM_RE_ = /індивідуальн|^IND-|^noflis/i;
+
+/**
+ * Позиція замовлення KeyCRM → що це за річ.
+ * kind: 'print' (футболка/худі, подаємо), 'skip' (аксесуари, не друк), 'excluded' (кепки, графіт — вручну на інше виробництво),
+ *       'custom' (індивідуальний принт — лише вручну), 'unknown' (не розпізнано — вручну).
+ */
+function bot_dsItemInfo(p) {
+  var name = bot_trim(p && p.name), sku = bot_trim(p && p.sku);
+  var sp = bot_dsSplitName(name);
+  var props = {};
+  [].concat((p && p.offer && p.offer.properties) || [], (p && p.properties) || []).forEach(function (x) {
+    if (x && x.name) props[String(x.name).toLowerCase()] = bot_trim(x.value);
+  });
+  var variant = sp.variant.slice();
+  if (!variant.length && props.variant) variant = props.variant.split('/').map(bot_trim);
+  var color = bot_normColor(props.color || props['колір'] || variant[0] || '');
+  var size = bot_normSize(props['розмір'] || props.size || '');
+  if (!size) variant.forEach(function (v) { if (!size) size = bot_normSize(v); });
+  var vtext = variant.join(' / ');
+
+  var res = { name: name, title: sp.title, key: bot_dsKey(sp.title), color: color, size: size, type: '', kind: 'unknown',
+    qty: Math.max(1, Number(p && p.quantity) || 1), picture: bot_dsPictureUrl(p && p.picture), comment: bot_trim(p && p.comment) };
+
+  if (BOT_DS_CAP_RE_.test(name)) { res.kind = 'excluded'; res.reason = 'кепка'; return res; }
+  if (BOT_DS_SKIP_RE_.test(name)) { res.kind = 'skip'; return res; }
+  if (BOT_DS_CUSTOM_RE_.test(name) || BOT_DS_CUSTOM_RE_.test(sku)) { res.kind = 'custom'; return res; }
+
+  var t = sp.title.toLowerCase();
+  if (/зіп|zip/.test(t)) { res.kind = 'unknown'; res.reason = 'зіп-худі'; return res; }
+  if (/^футболк/.test(t)) res.type = 'Футболка';
+  else if (/^худі/.test(t)) {
+    var all = (vtext + ' ' + sp.title).toLowerCase();
+    if (/без\s+фліс|не\s*утепл|без\s+утепл/.test(all)) res.type = 'Худі не утеплене';
+    else if (/фліс|утепл/.test(all)) res.type = 'Худі фліс';
+    else { res.kind = 'unknown'; res.reason = 'худі: невідомо, з флісом чи без'; return res; }
+  } else { res.kind = 'unknown'; res.reason = 'не футболка і не худі'; return res; }
+
+  if (color === 'Графітовий') { res.kind = 'excluded'; res.reason = 'графітовий колір'; return res; }
+  res.kind = 'print';
+  return res;
+}
+
+/** KeyCRM віддає фото як «…/file-storage/remote?url=<посилання Shopify>» → беремо пряме посилання. */
+function bot_dsPictureUrl(pic) {
+  var u = pic && typeof pic === 'object' ? (pic.thumbnail || pic.url || '') : String(pic || '');
+  var m = String(u).match(/[?&]url=([^&]+)/);
+  if (m) { try { u = decodeURIComponent(m[1]); } catch (e) { /* лишаємо як є */ } }
+  return u;
+}
+
+// ---------- «Мапа принтів» ----------
+
+/**
+ * rows: [{print, product, check, placement, notes, others, ids:[...]}] з аркуша «Мапа принтів».
+ * Беремо лише рядки з «Перевірка» = «ок». Кілька рядків одного товару (напр. W- і B-файли окремо) зливаються.
+ * → {key: {print, placement, notes, ids:[...]}}
+ */
+function bot_dsMapIndex(rows) {
+  var idx = {};
+  (rows || []).forEach(function (r) {
+    if (bot_trim(r.check).toLowerCase() !== 'ок') return;
+    var titles = [r.product].concat(String(r.others || '').split(/[;\n]/));
+    titles.map(bot_trim).filter(Boolean).forEach(function (title) {
+      var k = bot_dsKey(title);
+      var e = idx[k];
+      if (!e) e = idx[k] = { print: bot_trim(r.print), placement: bot_trim(r.placement), notes: bot_trim(r.notes), ids: [] };
+      else if (!e.notes && r.notes) e.notes = bot_trim(r.notes);
+      (r.ids || []).forEach(function (id) { if (id && e.ids.indexOf(id) < 0) e.ids.push(id); });
+    });
+  });
+  return idx;
+}
+
+/** «abc, def» → ['abc','def'] (ID файлів у клітинці). */
+function bot_dsIds(cell) {
+  return String(cell || '').split(/[,;\s]+/).map(bot_trim).filter(function (s) { return /^[\w-]{20,}$/.test(s); });
+}
+
+// ---------- вибір файлів під колір речі ----------
+
+/** Фарба файлу за назвою: 'W' (біла фарба — для чорної речі), 'B' (для білої), '' (не вказано). */
+function bot_dsInk(fileName) {
+  var p = bot_parsePrintFileName(fileName);
+  if (p.ink) return { ink: p.ink, base: bot_dsKey(p.name) };
+  var n = p.name;
+  if (/(^|[\s_\-(])(black|чорн\w*)([\s_\-)]|$)/i.test(n)) return { ink: 'B', base: bot_dsKey(n.replace(/(black|чорн\w*).*$/i, '')) };
+  if (/(^|[\s_\-(])(white|біл\w*)([\s_\-)]|$)/i.test(n)) return { ink: 'W', base: bot_dsKey(n.replace(/(white|біл\w*).*$/i, '')) };
+  return { ink: '', base: bot_dsKey(n) };
+}
+
+/** Колір речі → потрібна фарба файлу. '' — колір, для якого правила немає (подаємо вручну). */
+function bot_dsWantInk(color) {
+  if (color === 'Чорний') return 'W';
+  if (color === 'Білий') return 'B';
+  return '';
+}
+
+/**
+ * files: [{id, name}] → {files:[...]} або {error}. Правило:
+ *  - файли з потрібною фарбою + файли без позначки (перед, лого, кольорові);
+ *  - файл без позначки, у якого є «двійник» з позначкою B (та сама назва), вважається W-версією, і навпаки.
+ */
+function bot_dsPickFiles(files, color) {
+  var want = bot_dsWantInk(color);
+  if (!want) return { error: 'для кольору «' + (color || '?') + '» немає правила вибору файлу' };
+  var info = (files || []).map(function (f) { var i = bot_dsInk(f.name); return { id: f.id, name: f.name, ink: i.ink, base: i.base }; });
+  var marked = {};
+  info.forEach(function (f) { if (f.ink) marked[f.base + '|' + f.ink] = true; });
+  info.forEach(function (f) {
+    if (f.ink) return;
+    if (marked[f.base + '|B'] && !marked[f.base + '|W']) f.ink = 'W';
+    else if (marked[f.base + '|W'] && !marked[f.base + '|B']) f.ink = 'B';
+  });
+  var hasMarked = info.some(function (f) { return f.ink; });
+  var out = info.filter(function (f) { return f.ink === want || !f.ink; });
+  if (hasMarked && !out.some(function (f) { return f.ink === want; })) {
+    return { error: 'немає файлу для ' + (want === 'W' ? 'чорної' : 'білої') + ' речі' };
+  }
+  if (!out.length) return { error: 'немає файлів принта' };
+  var seen = {};
+  out = out.filter(function (f) { if (seen[f.id]) return false; seen[f.id] = true; return true; });
+  return { files: out.map(function (f) { return { id: f.id, name: f.name }; }) };
+}
+
+// ---------- підпис для групи ----------
+
+/** «позаду» / «як на візуалі (перед+зад)» / «спереду» → рядок підпису. */
+function bot_dsPlacementLine(placement) {
+  var pl = bot_normPlacement(placement);
+  if (pl === 'Як на візуалі') return 'Принт як на візуалі';
+  if (pl === 'Спереду і позаду') return 'Принт спереду і позаду';
+  if (pl === 'Спереду') return 'Принт спереду';
+  return 'Принт позаду';
+}
+
+/** Рядки однієї позиції: «3386. Принт X ‼️ДВА / Футболка чорна / M / Принт позаду / ‼️ПОЛУТОН». */
+function bot_dsItemLines(no, entry, item) {
+  var notes = String(entry.notes || '').toUpperCase();
+  var first = no + '. Принт ' + entry.print + (/ДВА/.test(notes) && !/(^|[^А-ЯІЇЄҐ])ДВА([^А-ЯІЇЄҐ]|$)/i.test(entry.print) ? ' ‼️ДВА' : '');
+  var lines = [first, bot_itemLabel(item.type, item.color), item.size, bot_dsPlacementLine(entry.placement)];
+  if (/ПОЛУТОН/.test(notes)) lines.push('‼️ПОЛУТОН');
+  if (item.comment) lines.push('Коментар: ' + item.comment);
+  return lines.filter(Boolean);
+}
+
+/** Повний підпис: позиції підряд, спільна ТТН унизу, «❗️ТЕРМІНОВО» для пріоритетних. */
+function bot_dsCaption(blocks, ttn, urgent) {
+  var parts = blocks.map(function (b) { return b.join('\n'); });
+  var text = parts.join('\n\n') + '\n\n' + ttn;
+  if (urgent) text += '\n❗️ТЕРМІНОВО';
+  return text;
+}
+
+// ---------- рішення по замовленню ----------
+
+/** Чи «пріоритетне» замовлення (тег «😈 ПРІОРІТЕТ 😈» тощо). */
+function bot_dsIsUrgent(order) {
+  return ((order && order.tags) || []).some(function (t) { return /пр[іи]ор[іи]тет|термінов/i.test(String(t && t.name || t)); });
+}
+
+function bot_dsTtn(order) { return bot_normTtn(order && order.shipping && order.shipping.tracking_code || ''); }
+
+/**
+ * Чи підходить замовлення для автоподачі. cfg: {readyStatusId, autoSources:[ids], sinceMs}
+ * → 'ready' (менеджер поставив «Готово до друку»), 'paid' (оплачено на сайті, є ТТН), '' (ні).
+ */
+function bot_dsTrigger(order, cfg) {
+  if (!order) return '';
+  if (cfg.readyStatusId && Number(order.status_id) === Number(cfg.readyStatusId)) return 'ready';
+  var created = Date.parse(String(order.created_at || '').replace(' ', 'T'));
+  if (Number(order.status_id) === 1 && order.payment_status === 'paid' && bot_isTtn(bot_dsTtn(order)) &&
+      (cfg.autoSources || []).indexOf(Number(order.source_id)) >= 0 && (!cfg.sinceMs || (created && created >= cfg.sinceMs))) return 'paid';
+  return '';
+}
+
+/**
+ * План подачі одного замовлення (без файлів: їх підбирає Dispatch.gs, бо потрібні назви з Диска).
+ * → {action:'post', items:[{item, entry}], excluded:[...], urgent, ttn}
+ *   {action:'skip', reason}     — друкувати нічого (лише аксесуари / кепки / графіт)
+ *   {action:'manual', reason}   — треба людина (немає в «Мапі», індивідуальний принт, немає ТТН…)
+ */
+function bot_dsPlan(order, mapIdx) {
+  var ttn = bot_dsTtn(order);
+  var items = [], excluded = [], problems = [];
+  ((order && order.products) || []).forEach(function (p) {
+    var it = bot_dsItemInfo(p);
+    if (it.kind === 'skip') return;
+    if (it.kind === 'excluded') { excluded.push(it.name + ' (' + it.reason + ')'); return; }
+    if (it.kind === 'custom') { problems.push('індивідуальний принт «' + it.name + '»'); return; }
+    if (it.kind === 'unknown') { problems.push('«' + it.name + '»: ' + (it.reason || 'не розпізнано')); return; }
+    var entry = mapIdx[it.key];
+    if (!entry) { problems.push('«' + it.title + '» немає в «Мапі принтів» (або рядок не перевірено)'); return; }
+    if (!it.size) { problems.push('«' + it.name + '»: невідомий розмір'); return; }
+    if (!bot_dsWantInk(it.color)) { problems.push('«' + it.name + '»: колір «' + (it.color || '?') + '» — оберіть файл вручну'); return; }
+    if (!entry.ids.length) { problems.push('«' + it.title + '»: у «Мапі» немає файлів'); return; }
+    for (var q = 0; q < it.qty; q++) items.push({ item: it, entry: entry });
+  });
+  if (problems.length) return { action: 'manual', reason: problems.join('; '), excluded: excluded };
+  if (!items.length) return { action: 'skip', reason: excluded.length ? 'лише ' + excluded.join(', ') : 'немає речей для друку', excluded: excluded };
+  if (!bot_isTtn(ttn)) return { action: 'manual', reason: 'немає ТТН', excluded: excluded };
+  return { action: 'post', items: items, excluded: excluded, urgent: bot_dsIsUrgent(order), ttn: ttn };
+}
+
+/** Наступний вільний № замовлення в таблиці. */
+function bot_dsNextNo(orders) {
+  var max = 0;
+  (orders || []).forEach(function (o) { var n = Number(o.no); if (n > max && n < 1e6) max = n; });
+  return max + 1;
+}
+
+/** «12:30-20:00» → чи зараз (хвилини доби) у вікні. Порожньо — завжди. */
+function bot_dsInHours(spec, minutes) {
+  var m = String(spec || '').match(/(\d{1,2})[:.](\d{2})\s*[-–]\s*(\d{1,2})[:.](\d{2})/);
+  if (!m) return true;
+  var a = Number(m[1]) * 60 + Number(m[2]), b = Number(m[3]) * 60 + Number(m[4]);
+  return a <= b ? (minutes >= a && minutes < b) : (minutes >= a || minutes < b);
+}
