@@ -61,6 +61,7 @@ function bot_dsItemInfo(p) {
     var all = (vtext + ' ' + sp.title).toLowerCase();
     if (/без\s+фліс|не\s*утепл|без\s+утепл/.test(all)) res.type = 'Худі не утеплене';
     else if (/фліс|утепл/.test(all)) res.type = 'Худі фліс';
+    else if (variant.length >= 2) res.type = 'Худі фліс';   // у товару немає вибору «Матеріал» → фліс (як і в собівартості, 860 ₴)
     else { res.kind = 'unknown'; res.reason = 'худі: невідомо, з флісом чи без'; return res; }
   } else { res.kind = 'unknown'; res.reason = 'не футболка і не худі'; return res; }
 
@@ -119,7 +120,7 @@ function bot_dsInk(fileName) {
 
 /** Колір речі → потрібна фарба файлу. '' — колір, для якого правила немає (подаємо вручну). */
 function bot_dsWantInk(color) {
-  if (color === 'Чорний') return 'W';
+  if (color === 'Чорний' || color === 'Сірий') return 'W';            // сіре — як чорне (Юрій, 15.12)
   if (color === 'Білий') return 'B';
   return '';
 }
@@ -143,7 +144,7 @@ function bot_dsPickFiles(files, color) {
   var hasMarked = info.some(function (f) { return f.ink; });
   var out = info.filter(function (f) { return f.ink === want || !f.ink; });
   if (hasMarked && !out.some(function (f) { return f.ink === want; })) {
-    return { error: 'немає файлу для ' + (want === 'W' ? 'чорної' : 'білої') + ' речі' };
+    return { error: 'немає файлу для ' + (want === 'W' ? 'чорної/сірої' : 'білої') + ' речі' };
   }
   if (!out.length) return { error: 'немає файлів принта' };
   var seen = {};

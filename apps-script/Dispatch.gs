@@ -169,7 +169,7 @@ function bot_dispatchRun() {
   var cands = orders.filter(function (o) { return bot_dsTrigger(o, cfg) && !done[o.id + '|' + mode]; });
   if (!cands.length) return 'Нових замовлень для подачі немає.';
 
-  var mapIdx = bot_dsMapIndex(bot_dsReadMap_());
+  var mapIdx = bot_dsReadMapIndex_();
   var summary = [], n = 0;
   cands.sort(function (a, b) { return Number(a.id) - Number(b.id); });
   for (var i = 0; i < cands.length && n < BOT_DS_MAX_PER_RUN; i++) {

@@ -126,6 +126,7 @@ function bot_indexPrintsStep() {
   }
   bot_delProp(BOT_PRINTS_PROP_STATE);
   bot_log('ІНФО', 'бібліотека принтів оновлена', st.rows + ' файлів у ' + st.folders + ' папках');
+  if (bot_hubEnabled_()) ScriptApp.newTrigger('bot_hubPushLibraryTrigger').timeBased().after(60 * 1000).create();   // свіжий індекс → у Принт-хаб
   return true;
 }
 
