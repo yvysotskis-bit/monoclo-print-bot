@@ -289,7 +289,7 @@ function bot_dsRichTest(orderId) {
   for (var i = 0; i < plan.items.length; i++) {
     var it = plan.items[i];
     if (it.extra) { it.files = []; continue; }
-    var pick = bot_dsPickFiles(bot_dsFiles_(it.entry.ids), it.item.color);
+    var pick = bot_dsPickFiles(bot_dsWithInks(bot_dsFiles_(it.entry.ids), it.entry.inks), it.item.color);
     if (pick.error) return 'не можна показати: ' + pick.error;
     it.files = pick.files;
   }
@@ -373,7 +373,7 @@ function bot_dsHandleOrder_(order, mapIdx, mode) {
     for (var i = 0; i < plan.items.length; i++) {
       var it = plan.items[i];
       if (it.extra) { it.files = []; continue; }
-      var pick = bot_dsPickFiles(bot_dsFiles_(it.entry.ids), it.item.color);
+      var pick = bot_dsPickFiles(bot_dsWithInks(bot_dsFiles_(it.entry.ids), it.entry.inks), it.item.color);
       if (pick.error) { plan = { action: 'manual', reason: '«' + it.item.name + '»: ' + pick.error }; break; }
       it.files = pick.files;
     }

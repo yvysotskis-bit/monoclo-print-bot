@@ -165,9 +165,10 @@ function bot_dsMapIndex(rows) {
     titles.map(bot_trim).filter(Boolean).forEach(function (title) {
       var k = bot_dsKey(title);
       var e = idx[k];
-      if (!e) e = idx[k] = { print: bot_trim(r.print), placement: bot_trim(r.placement), notes: bot_trim(r.notes), ids: [] };
+      if (!e) e = idx[k] = { print: bot_trim(r.print), placement: bot_trim(r.placement), notes: bot_trim(r.notes), ids: [], inks: {} };
       else if (!e.notes && r.notes) e.notes = bot_trim(r.notes);
       (r.ids || []).forEach(function (id) { if (id && e.ids.indexOf(id) < 0) e.ids.push(id); });
+      Object.keys(r.inks || {}).forEach(function (id) { if (/^[WB]$/.test(r.inks[id])) e.inks[id] = r.inks[id]; });   // фарба з хаба важливіша за назву
     });
   });
   return idx;
@@ -205,7 +206,7 @@ function bot_dsWantInk(color) {
 function bot_dsPickFiles(files, color) {
   var want = bot_dsWantInk(color);
   if (!want) return { error: 'для кольору «' + (color || '?') + '» немає правила вибору файлу' };
-  var info = (files || []).map(function (f) { var i = bot_dsInk(f.name); return { id: f.id, name: f.name, ink: i.ink, base: i.base }; });
+  var info = (files || []).map(function (f) { var i = bot_dsInk(f.name); return { id: f.id, name: f.name, ink: f.ink || i.ink, base: i.base }; });
   var marked = {};
   info.forEach(function (f) { if (f.ink) marked[f.base + '|' + f.ink] = true; });
   info.forEach(function (f) {
@@ -414,4 +415,10 @@ function bot_dsSafeFileName(name) {
   if (!n || n === '.png') n = 'print.png';
   if (!/\.[a-z0-9]{2,4}$/i.test(n)) n += '.png';
   return n;
+}
+
+/** Файли з Диска + фарба, яку Юрій поставив у хабі (назва файлу може її не мати, 47463, 16.12). */
+function bot_dsWithInks(files, inks) {
+  inks = inks || {};
+  return (files || []).map(function (f) { return inks[f.id] ? { id: f.id, name: f.name, ink: inks[f.id] } : f; });
 }

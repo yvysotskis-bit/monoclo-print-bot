@@ -249,3 +249,12 @@ test('Назва файлу для Telegram без лапок і «Копія»'
   assert.equal(B.bot_dsSafeFileName('"x"'), 'x.png');
   assert.equal(B.bot_dsSafeFileName(''), 'print.png');
 });
+
+test('Фарба файлу з хаба важливіша за назву (файли без W/B у назві)', () => {
+  const idx = B.bot_dsMapIndex([{ print: 'Life for Tuning', product: 'Худі Monoclo Toyota Supra Life for Tuning', check: 'ок', placement: 'позаду', ids: ['idTuneB_____________1', 'idTuneW_____________1'], inks: { idTuneB_____________1: 'B', idTuneW_____________1: 'W' } }]);
+  const e = Object.values(idx)[0];
+  const files = [{ id: 'idTuneB_____________1', name: 'Копія "MONOCLO-3148 - Life for Tuning - 39-2.png"' }, { id: 'idTuneW_____________1', name: 'Копія "MONOCLO-3164 - Life for Tuning - 39.png"' }];
+  assert.deepEqual(J(B.bot_dsPickFiles(B.bot_dsWithInks(files, e.inks), 'Сірий').files.map(f => f.id)), ['idTuneB_____________1']);
+  assert.deepEqual(J(B.bot_dsPickFiles(B.bot_dsWithInks(files, e.inks), 'Чорний').files.map(f => f.id)), ['idTuneW_____________1']);
+  assert.equal(B.bot_dsPickFiles(files, 'Сірий').files.length, 2, 'без фарби з хаба — як раніше');
+});
