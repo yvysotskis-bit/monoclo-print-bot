@@ -256,5 +256,68 @@ test('Фарба файлу з хаба важливіша за назву (фа
   const files = [{ id: 'idTuneB_____________1', name: 'Копія "MONOCLO-3148 - Life for Tuning - 39-2.png"' }, { id: 'idTuneW_____________1', name: 'Копія "MONOCLO-3164 - Life for Tuning - 39.png"' }];
   assert.deepEqual(J(B.bot_dsPickFiles(B.bot_dsWithInks(files, e.inks), 'Сірий').files.map(f => f.id)), ['idTuneB_____________1']);
   assert.deepEqual(J(B.bot_dsPickFiles(B.bot_dsWithInks(files, e.inks), 'Чорний').files.map(f => f.id)), ['idTuneW_____________1']);
-  assert.equal(B.bot_dsPickFiles(files, 'Сірий').files.length, 2, 'без фарби з хаба — як раніше');
+  assert.match(B.bot_dsPickFiles(files, 'Сірий').error, /кілька файлів на спину/, 'без фарби з хаба — не вгадуємо (Юрій, 16.12)');
+});
+
+test('Перевірка фарби: перед + спина — ок; два файли на спину — вручну; сторона з хаба', () => {
+  const fr = [{ id: 'a', name: 'F1 TREE - W.png' }, { id: 'b', name: 'F1-LOGO-PERED.png' }];
+  assert.deepEqual(J(B.bot_dsPickFiles(fr, 'Чорний').files.map(f => f.id)), ['a', 'b']);
+  const two = [{ id: 'a', name: 'X - W.png' }, { id: 'c', name: 'X logo.png' }];
+  assert.match(B.bot_dsPickFiles(two, 'Чорний').error, /X - W\.png, X logo\.png/);
+  const idx = B.bot_dsMapIndex([{ print: 'X', product: 'Худі X', check: 'ок', ids: ['a', 'c'], inks: { a: 'W' }, sides: { c: 'front' } }]);
+  const e = Object.values(idx)[0];
+  assert.deepEqual(J(e.sides), { c: 'front' });
+  assert.deepEqual(J(B.bot_dsPickFiles(B.bot_dsWithInks(two, e.inks, e.sides), 'Чорний').files.map(f => f.id)), ['a', 'c']);
+  assert.match(B.bot_dsPickFiles([{ id: 'b', name: 'Y - B.png' }], 'Чорний').error, /немає файлу для чорної/);
+});
+
+test('Скасовані після подачі: статуси, план по повідомленнях, текст', () => {
+  assert.deepEqual(J(B.bot_dsCancelStatuses([{ id: 1, name: 'Новий' }, { id: 7, name: 'Скасовано' }, { id: 9, name: 'X', alias: 'canceled' }, { id: 44, name: 'Передано на друк' }])), [7, 9]);
+  const now = Date.parse('2026-12-16T18:00:00Z');
+  const ms = (r) => Date.parse(r.d);
+  const rows = [
+    { _row: 10, no: 3493, print: 'Принт Jaguar', size: 'XXL', ttn: '20451619453105', status: 'В роботі', paid: 'Не оплачено', msgId: '900', d: '2026-12-16' },
+    { _row: 11, no: 3494, print: 'Принт Jaguar', size: 'M', ttn: '20451619453105', status: 'В роботі', paid: 'Не оплачено', msgId: '900#1', d: '2026-12-16' },
+    { _row: 12, no: 3400, print: 'Старе', ttn: '20451619000001', status: 'В роботі', paid: 'Не оплачено', msgId: '800', d: '2026-12-01' },
+    { _row: 13, no: 3480, print: 'Передано', ttn: '20451619000002', status: 'В роботі', paid: 'Не оплачено', msgId: '850', d: '2026-12-16', handoff: '16.12.2026' },
+    { _row: 14, no: 3481, print: 'Не скасоване', ttn: '20451619000003', status: 'В роботі', paid: 'Не оплачено', msgId: '860', d: '2026-12-16' }
+  ];
+  const cancelled = [{ id: 47481, shipping: { tracking_code: '20451619453105' } }, { id: 1, shipping: { tracking_code: '20451619000001' } }, { id: 2, shipping: { tracking_code: '20451619000002' } }];
+  const plan = B.bot_dsCancelPlan(rows, cancelled, now, 3, ms);
+  assert.equal(plan.length, 1);
+  assert.equal(plan[0].msg, '900'); assert.equal(plan[0].orderId, '47481');
+  assert.deepEqual(J(plan[0].nos), [3493, 3494]);
+  const t = B.bot_dsCancelText(plan[0]);
+  assert.match(t, /СКАСОВАНО — не друкувати/); assert.match(t, /№3493 · Принт Jaguar · XXL/); assert.match(t, /20451619453105/);
+});
+
+test('Дубль ручної подачі: та сама ТТН, принт, тип і розмір з іншого повідомлення', () => {
+  const orders = [{ no: 3493, print: 'Принт Jaguar XFR X250', type: 'Футболка', size: 'XXL', ttn: '20451619453105', status: 'В роботі', msgId: '900' }];
+  const p = { no: 3497, print: 'Принт jaguar xfr x250', type: 'Футболка', size: 'XXL', ttn: '20451619453105' };
+  assert.equal(B.bot_dsDupTwin(orders, p, '950').no, 3493);
+  assert.equal(B.bot_dsDupTwin(orders, p, '900'), null, 'те саме повідомлення');
+  assert.equal(B.bot_dsDupTwin(orders, { ...p, size: 'M' }, '950'), null, 'інший розмір — ще одна річ у посилці');
+  assert.equal(B.bot_dsDupTwin([{ ...orders[0], status: 'Скасовано' }], p, '950'), null);
+  assert.equal(B.bot_dsDupTwin(orders, { ...p, ttn: '' }, '950'), null);
+});
+
+test('Індивідуальні: тип з артикулу, план «ind», файл дизайнера з повідомлення', () => {
+  const ip = (sku, color, size, name) => prod(name || 'Індивідуальний Принт Monoclo', { sku, properties: [{ name: 'Колір', value: color }, { name: 'Розмір', value: size }] });
+  assert.equal(B.bot_dsItemInfo(ip('IND-MC-TS-15', 'Білий', 'XS')).type, 'Футболка');
+  assert.equal(B.bot_dsItemInfo(ip('IND-MC-0020', 'Чорний', 'S')).type, 'Худі фліс');
+  assert.equal(B.bot_dsItemInfo(ip('noflis-12', 'Чорний', 'S')).type, 'Худі не утеплене');
+  const o = { id: 1, products: [ip('IND-MC-TS-1', 'Білий', 'XS'), prod('Листівка Monoclo «З Новим роком» (Ялинка)')], shipping: { tracking_code: '20451618420162' }, tags: [] };
+  const plan = B.bot_dsPlan(o, B.bot_dsMapIndex(MAP));
+  assert.equal(plan.action, 'ind');
+  assert.equal(plan.items.length, 2);
+  assert.deepEqual(J(B.bot_dsIndLines(3501, plan.items[0].item)), ['3501. Принт нижче', 'Футболка біла', 'XS', 'Принт як на візуалі']);
+  assert.equal(B.bot_dsPlan(Object.assign({}, o, { shipping: {} }), B.bot_dsMapIndex(MAP)).reason, 'немає ТТН');
+  assert.match(B.bot_dsPlan({ products: [ip('IND-MC-1', 'Чорний', '')], shipping: o.shipping }, {}).reason, /невідомий розмір/);
+  assert.equal(B.bot_dsIsInd(o), true);
+  assert.equal(B.bot_dsTrigger(Object.assign({ status_id: 1, payment_status: 'paid', source_id: 198, created_at: '2026-12-16 18:00:00' }, o), { autoSources: [212], sinceMs: Date.parse('2026-12-16T10:00:00Z'), ind: true }), 'paid');
+  assert.equal(B.bot_dsTrigger(Object.assign({ status_id: 1, payment_status: 'paid', source_id: 198, created_at: '2026-12-16 18:00:00' }, o), { autoSources: [212], sinceMs: Date.parse('2026-12-16T10:00:00Z'), ind: false }), '');
+  const f = B.bot_indFileInfo({ message_id: 5, date: 1, chat: { id: -1 }, from: { id: 7, first_name: 'Ліза' }, document: { file_id: 'a', file_unique_id: 'b', file_name: 'x.tif', mime_type: 'image/tiff', file_size: 9 } });
+  assert.equal(f.kind, 'document'); assert.equal(f.name, 'x.tif'); assert.equal(f.from_name, 'Ліза');
+  assert.equal(B.bot_indFileInfo({ message_id: 6, chat: { id: -1 }, text: 'привіт' }), null);
+  assert.equal(B.bot_indFileInfo({ message_id: 6, chat: { id: -1 }, document: { file_id: 'a', file_unique_id: 'b', file_name: 'x.zip', mime_type: 'application/zip' } }), null);
 });

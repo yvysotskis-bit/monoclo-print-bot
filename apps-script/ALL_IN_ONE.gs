@@ -146,7 +146,10 @@ var BOT_DEFAULT_SETTINGS = [
   ['DISPATCH_DONE_STATUS_ID', '44', 'ID статусу KeyCRM «Передано на друк», який бот ставить після подачі'],
   ['DISPATCH_AUTO_SOURCES', '212,216', 'Джерела KeyCRM, оплачені замовлення з яких (з ТТН) подаються без менеджера: 212 сайт, 216 швидке замовлення'],
   ['DISPATCH_SINCE', '', 'Оплачені замовлення, створені раніше цього часу, автоматично не подаються (ставиться при першому вмиканні)'],
-  ['DISPATCH_HOURS', '08:00-21:00', 'Години, коли бот подає замовлення (за Києвом)']
+  ['DISPATCH_HOURS', '08:00-21:00', 'Години, коли бот подає замовлення (за Києвом)'],
+  ['DISPATCH_IND', 'так', 'Індивідуальні замовлення (оплачені, з ТТН): бот передає їх у Принт-хаб, той шукає файли дизайнера за картинкою: так / ні'],
+  ['IND_CHAT_ID', '', 'ID групи з гілкою «Індивідуалки | Файли» (/bind ind)'],
+  ['IND_THREAD_ID', '', 'ID гілки «Індивідуалки | Файли» (/bind ind)']
 ];
 
 // ---- Ключі Script Properties ----
@@ -1206,6 +1209,7 @@ function bot_send(chatId, text, opts) {
   for (var i = 0; i < chunks.length; i++) {
     var p = { chat_id: chatId, text: chunks[i], parse_mode: 'HTML', disable_web_page_preview: true };
     if (opts.thread) p.message_thread_id = Number(opts.thread);
+    if (opts.replyTo && i === 0) p.reply_parameters = { message_id: Number(opts.replyTo), allow_sending_without_reply: true };
     if (opts.keyboard && i === chunks.length - 1) p.reply_markup = opts.keyboard;
     if (opts.silent) p.disable_notification = true;
     r = bot_tgRaw('sendMessage', p);
@@ -1381,6 +1385,7 @@ function bot_poll() {
   try {
     try { bot_pollUpdates_(started); } catch (e) { bot_log('ПОМИЛКА', 'опитування Telegram', e.message); }
     try { bot_flushDeletes(); } catch (e) { bot_log('ПОМИЛКА', 'flushDeletes', e.message); }
+    try { bot_indFlush_(); } catch (e) { bot_log('ПОМИЛКА', 'файли індивідуалок → хаб', e.message); }
     if (Date.now() - started < 150000) {
       try { bot_tickScheduled(started); } catch (e) { bot_log('ПОМИЛКА', 'tickScheduled', e.message); }
     }
@@ -1438,6 +1443,13 @@ function bot_onMessage(msg, edited) {
     if (cmd && cmd.cmd === 'bind') {
       if (!bot_isOwner(from.id)) return;
       return bot_cmdBind(msg, cmd.arg);
+    }
+    // гілка дизайнера «Індивідуалки | Файли»: файли → Принт-хаб (Юрій, 16.12)
+    var indChat = bot_setting('IND_CHAT_ID');
+    if (indChat && String(chat.id) === String(indChat)) {
+      var indThread = String(bot_setting('IND_THREAD_ID') || '0');
+      if (!edited && (indThread === '0' || bot_threadOf(msg) === indThread)) bot_indCapture_(msg);
+      if (String(indChat) !== String(bot_setting('GROUP_CHAT_ID'))) return;
     }
     var groupId = bot_setting('GROUP_CHAT_ID');
     if (!groupId || String(chat.id) !== String(groupId)) return;                       // чужа група
@@ -1508,8 +1520,15 @@ function bot_cmdBind(msg, arg) {
   var what = String(arg || '').trim().toLowerCase();
   var chatId = msg.chat.id, thread = bot_threadOf(msg);
   var opts = thread !== '0' ? { thread: thread } : {};
+  if (what === 'ind') {                                              // гілка «Індивідуалки | Файли» (може бути в іншій групі)
+    bot_withLock(function () { bot_setSetting('IND_CHAT_ID', chatId); bot_setSetting('IND_THREAD_ID', thread); });
+    bot_log('ІНФО', 'bind ind', 'chat ' + chatId + ' thread ' + thread);
+    var ri = bot_send(chatId, '✅ Готово: файли з цієї гілки передаю в Принт-хаб для індивідуальних замовлень.', opts);
+    if (ri.ok) bot_scheduleDelete(chatId, ri.result.message_id, 10);
+    return;
+  }
   if (what !== 'orders' && what !== 'report') {
-    var r0 = bot_send(chatId, 'Напишіть <code>/bind orders</code> (гілка замовлень) або <code>/bind report</code> (гілка звіту).', opts);
+    var r0 = bot_send(chatId, 'Напишіть <code>/bind orders</code> (гілка замовлень), <code>/bind report</code> (гілка звіту) або <code>/bind ind</code> (файли індивідуалок).', opts);
     if (r0.ok) bot_scheduleDelete(chatId, r0.result.message_id, 15);
     return;
   }
@@ -1639,6 +1658,7 @@ function bot_handleOrderMessage(msg, caption, edited) {
     var orders = bot_readOrders();
     var priceRows = bot_readPriceRows();
     var react = null;                                              // реакція на повідомлення: 👌 або ✍ (одна на все повідомлення)
+    var dups = [];                                                 // можливі дублі вже поданих замовлень
 
     list.forEach(function (p, idx) {
       var key = bot_msgKey(mid, idx);
@@ -1688,6 +1708,8 @@ function bot_handleOrderMessage(msg, caption, edited) {
         return;
       }
       var b = bot_buildOrderFields_(p, orderDate, priceRows, 'В роботі');
+      var twin = bot_dsDupTwin(orders, p, mid);                    // та сама ТТН, принт і розмір з іншого повідомлення (Юрій, 16.12)
+      if (twin) { b.issues.push('можливий дубль №' + twin.no); b.yellow.push('print'); dups.push({ no: p.no, twin: twin.no }); }
       var row = b.fields;
       row.stage = p.ttn ? '' : 'Немає ТТН';
       row.status = 'В роботі'; row.paid = 'Не оплачено'; row.msgId = key;
@@ -1701,6 +1723,11 @@ function bot_handleOrderMessage(msg, caption, edited) {
     });
 
     if (react) bot_react(chat.id, msg.message_id, react);
+    if (dups.length) {
+      var dTxt = dups.map(function (d) { return '№' + d.no + ' = №' + d.twin; }).join(', ');
+      bot_send(chat.id, '⚠️ <b>Схоже на дубль:</b> ' + dTxt + ' (та сама ТТН, принт і розмір уже подані). Друкуйте, будь ласка, один раз.',
+        { thread: thread !== '0' ? thread : '', replyTo: msg.message_id });   // власнику вже пише «✍️ … можливий дубль» вище
+    }
   });
 }
 
@@ -4427,7 +4454,12 @@ function bot_dsItemInfo(p) {
   var extra = bot_dsExtraLabel(name);
   if (extra) { res.kind = 'extra'; res.label = extra; return res; }   // стікерпак / листівка / шкарпетки їдуть у тій самій посилці
   if (BOT_DS_SKIP_RE_.test(name)) { res.kind = 'skip'; return res; }
-  if (BOT_DS_CUSTOM_RE_.test(name) || BOT_DS_CUSTOM_RE_.test(sku)) { res.kind = 'custom'; return res; }
+  if (BOT_DS_CUSTOM_RE_.test(name) || BOT_DS_CUSTOM_RE_.test(sku)) {
+    // тип речі з артикулу (Юрій, 16.12): IND-MC-TS-… — футболка; noflis… — худі без флісу; інші IND-MC-… — худі з флісом
+    res.kind = 'custom';
+    res.type = /(^|-)TS-/i.test(sku) || /футболк/i.test(name) ? 'Футболка' : /^noflis/i.test(sku) || /без\s+фліс|не\s*утепл/i.test(name) ? 'Худі не утеплене' : 'Худі фліс';
+    return res;
+  }
   if (/подарунок\s+барабан/i.test(name)) { res.kind = 'unknown'; res.reason = 'подарунок барабана — принт щоразу інший, подайте вручну'; return res; }
 
   var t = sp.title.toLowerCase();
@@ -4538,10 +4570,11 @@ function bot_dsMapIndex(rows) {
     titles.map(bot_trim).filter(Boolean).forEach(function (title) {
       var k = bot_dsKey(title);
       var e = idx[k];
-      if (!e) e = idx[k] = { print: bot_trim(r.print), placement: bot_trim(r.placement), notes: bot_trim(r.notes), ids: [], inks: {} };
+      if (!e) e = idx[k] = { print: bot_trim(r.print), placement: bot_trim(r.placement), notes: bot_trim(r.notes), ids: [], inks: {}, sides: {} };
       else if (!e.notes && r.notes) e.notes = bot_trim(r.notes);
       (r.ids || []).forEach(function (id) { if (id && e.ids.indexOf(id) < 0) e.ids.push(id); });
       Object.keys(r.inks || {}).forEach(function (id) { if (/^[WB]$/.test(r.inks[id])) e.inks[id] = r.inks[id]; });   // фарба з хаба важливіша за назву
+      Object.keys(r.sides || {}).forEach(function (id) { if (r.sides[id] === 'front') e.sides[id] = 'front'; });      // сторона з хаба
     });
   });
   return idx;
@@ -4579,7 +4612,7 @@ function bot_dsWantInk(color) {
 function bot_dsPickFiles(files, color) {
   var want = bot_dsWantInk(color);
   if (!want) return { error: 'для кольору «' + (color || '?') + '» немає правила вибору файлу' };
-  var info = (files || []).map(function (f) { var i = bot_dsInk(f.name); return { id: f.id, name: f.name, ink: f.ink || i.ink, base: i.base }; });
+  var info = (files || []).map(function (f) { var i = bot_dsInk(f.name); return { id: f.id, name: f.name, ink: f.ink || i.ink, base: i.base, side: f.side || '' }; });
   var marked = {};
   info.forEach(function (f) { if (f.ink) marked[f.base + '|' + f.ink] = true; });
   info.forEach(function (f) {
@@ -4595,6 +4628,12 @@ function bot_dsPickFiles(files, color) {
   if (!out.length) return { error: 'немає файлів принта' };
   var seen = {};
   out = out.filter(function (f) { if (seen[f.id]) return false; seen[f.id] = true; return true; });
+  // перевірка фарби (Юрій, 16.12): на спину йде рівно один файл; два й більше (напр. W і B без позначки) — не вгадуємо
+  var back = out.filter(function (f) { return !bot_dsIsFront(f); });
+  if (back.length > 1) {
+    return { error: 'для ' + (want === 'W' ? 'чорної' : 'білої/сірої') + ' речі підходить кілька файлів на спину (' +
+      back.map(function (f) { return f.name; }).join(', ') + '): позначте фарбу W/B у хабі' };
+  }
   return { files: out.map(function (f) { return { id: f.id, name: f.name }; }) };
 }
 
@@ -4730,6 +4769,9 @@ function bot_dsTrigger(order, cfg) {
   var created = Date.parse(String(order.created_at || '').replace(' ', 'T'));
   if (Number(order.status_id) === 1 && order.payment_status === 'paid' && bot_isTtn(bot_dsTtn(order)) &&
       (cfg.autoSources || []).indexOf(Number(order.source_id)) >= 0 && (!cfg.sinceMs || (created && created >= cfg.sinceMs))) return 'paid';
+  // індивідуальні (Instagram): оплачено й є ТТН → у хаб, який шукає файли дизайнера (Юрій, 16.12)
+  if (cfg.ind && cfg.sinceMs && Number(order.status_id) === 1 && order.payment_status === 'paid' && bot_isTtn(bot_dsTtn(order)) &&
+      bot_dsIsInd(order) && created && created >= cfg.sinceMs) return 'paid';
   return '';
 }
 
@@ -4739,15 +4781,29 @@ function bot_dsTrigger(order, cfg) {
  *   {action:'skip', reason}     — друкувати нічого (лише аксесуари / кепки / графіт)
  *   {action:'manual', reason}   — треба людина (немає в «Мапі», індивідуальний принт, немає ТТН…)
  */
+/** Чи є в замовленні індивідуальна позиція («Індивідуальний Принт Monoclo», IND-MC-…). */
+function bot_dsIsInd(order) {
+  return ((order && order.products) || []).some(function (p) { return bot_dsItemInfo(p).kind === 'custom'; });
+}
+
+/** Рядки індивідуальної позиції: «3501. Принт нижче / Футболка біла / XS / Принт як на візуалі». */
+function bot_dsIndLines(no, item) {
+  return [no + '. Принт нижче', bot_itemLabel(item.type, item.color), item.size, 'Принт як на візуалі', item.comment ? 'Коментар: ' + item.comment : ''].filter(Boolean);
+}
+
 function bot_dsPlan(order, mapIdx) {
   var ttn = bot_dsTtn(order);
-  var items = [], excluded = [], problems = [], extras = [];
+  var items = [], excluded = [], problems = [], extras = [], customs = [];
   ((order && order.products) || []).forEach(function (p) {
     var it = bot_dsItemInfo(p);
     if (it.kind === 'skip') return;
     if (it.kind === 'extra') { for (var e = 0; e < it.qty; e++) extras.push({ item: it, extra: true }); return; }
     if (it.kind === 'excluded') { excluded.push(it.name + ' (' + it.reason + ')'); return; }
-    if (it.kind === 'custom') { problems.push('індивідуальний принт «' + it.name + '»'); return; }
+    if (it.kind === 'custom') {
+      if (!it.size || !it.color) { problems.push('індивідуальний принт «' + it.name + '»: невідомий ' + (it.size ? 'колір' : 'розмір')); return; }
+      for (var c = 0; c < it.qty; c++) customs.push({ item: it, custom: true });
+      return;
+    }
     if (it.kind === 'unknown') { problems.push('«' + it.name + '»: ' + (it.reason || 'не розпізнано')); return; }
     var entry = mapIdx[it.key];
     if (!entry) { problems.push('«' + it.title + '» немає в «Мапі принтів» (або рядок не перевірено)'); return; }
@@ -4756,6 +4812,12 @@ function bot_dsPlan(order, mapIdx) {
     if (!entry.ids.length) { problems.push('«' + it.title + '»: у «Мапі» немає файлів'); return; }
     for (var q = 0; q < it.qty; q++) items.push({ item: it, entry: entry });
   });
+  if (customs.length && !problems.length && !items.length) {
+    // лише індивідуальні (+ супутні речі): файли дає дизайнер, шукає їх Принт-хаб за картинкою
+    if (!bot_isTtn(ttn)) return { action: 'manual', reason: 'немає ТТН', excluded: excluded };
+    return { action: 'ind', items: customs.concat(extras), excluded: excluded, urgent: bot_dsIsUrgent(order), ttn: ttn };
+  }
+  if (customs.length) problems.push('індивідуальний принт разом з іншими речами — подайте вручну');
   if (problems.length) return { action: 'manual', reason: problems.join('; '), excluded: excluded };
   // супутні речі йдуть після принтів; самі по собі (без кепок/графіту, які подаються окремо) — теж подаємо
   if (items.length || !excluded.length) items = items.concat(extras);
@@ -4791,9 +4853,98 @@ function bot_dsSafeFileName(name) {
 }
 
 /** Файли з Диска + фарба, яку Юрій поставив у хабі (назва файлу може її не мати, 47463, 16.12). */
-function bot_dsWithInks(files, inks) {
-  inks = inks || {};
-  return (files || []).map(function (f) { return inks[f.id] ? { id: f.id, name: f.name, ink: inks[f.id] } : f; });
+function bot_dsWithInks(files, inks, sides) {
+  inks = inks || {}; sides = sides || {};
+  return (files || []).map(function (f) {
+    if (!inks[f.id] && !sides[f.id]) return f;
+    var o = { id: f.id, name: f.name };
+    if (f.ink || inks[f.id]) o.ink = inks[f.id] || f.ink;
+    if (sides[f.id]) o.side = sides[f.id];
+    return o;
+  });
+}
+
+/** Файл для переду? Сторона з хаба, інакше за назвою (pered / front / перед…), як у хабі (L.fileSide). */
+function bot_dsIsFront(f) {
+  if (f && f.side) return f.side === 'front';
+  return /(^|[\s_\-(])(pered|front|перед|спереду|попереду|chest|груд)/i.test(String((f && f.name) || ''));
+}
+
+
+// ---------- скасовані після подачі (Юрій, 16.12) ----------
+
+/** Статуси KeyCRM, що означають скасування: [{id, name, alias}] → [id]. */
+function bot_dsCancelStatuses(list) {
+  return (list || []).filter(function (s) { return /скасов|відмін|cancel/i.test(String(s.name || '') + ' ' + String(s.alias || '')); })
+    .map(function (s) { return Number(s.id); }).filter(Boolean);
+}
+
+/**
+ * Які рядки «Замовлень» скасовано в KeyCRM уже після подачі. rows — bot_readOrders(), cancelled — замовлення KeyCRM у статусах скасування.
+ * Беремо лише «В роботі», не оплачені, ще не передані в НП і подані не раніше days днів тому (старіші вже надруковані).
+ * → [{msg, orderId, ttn, nos:[...], rows:[...], order}] — по одному на повідомлення в групі.
+ */
+function bot_dsCancelPlan(rows, cancelled, nowMs, days, rowMs) {
+  var byTtn = {};
+  (cancelled || []).forEach(function (o) { var t = bot_dsTtn(o); if (bot_isTtn(t)) byTtn[t] = o; });
+  var from = nowMs - days * 864e5, groups = {}, order = [];
+  (rows || []).forEach(function (r) {
+    var o = byTtn[r.ttn];
+    if (!o || r.status !== 'В роботі' || r.paid === 'Оплачено' || r.handoff) return;
+    if ((rowMs ? rowMs(r) : 0) < from) return;
+    var msg = String(r.msgId || '').split(/[#.]/)[0] || ('ttn' + r.ttn);
+    if (!groups[msg]) { groups[msg] = { msg: msg, orderId: String(o.id), ttn: r.ttn, nos: [], rows: [], order: o }; order.push(msg); }
+    groups[msg].rows.push(r);
+    if (groups[msg].nos.indexOf(r.no) < 0) groups[msg].nos.push(r.no);
+  });
+  return order.map(function (k) { return groups[k]; });
+}
+
+/** Повідомлення у гілку «Замовлення на клієнта» (відповіддю на подачу). */
+function bot_dsCancelText(g) {
+  var lines = g.rows.map(function (r) { return '№' + r.no + ' · ' + bot_esc(r.print || '') + (r.size ? ' · ' + bot_esc(r.size) : ''); });
+  return '❌ <b>СКАСОВАНО — не друкувати</b>\n' + lines.join('\n') + '\nТТН <code>' + bot_esc(g.ttn) + '</code>\n' +
+    'Якщо вже надруковано — напишіть, будь ласка, у відповідь.';
+}
+
+// ---------- дублі ручних подач (Юрій, 16.12) ----------
+
+/**
+ * Нове замовлення з групи збігається з уже поданим з ІНШОГО повідомлення: та сама ТТН, принт, тип і розмір → рядок-«двійник» або null.
+ * (Повтор того ж № з тією ж ТТН — пересилання-нагадування — відсіюється раніше.)
+ */
+function bot_dsDupTwin(orders, p, mid) {
+  if (!p || !bot_isTtn(p.ttn)) return null;
+  var k = function (x) { return bot_dsKey(String(x || '').replace(/^принт(и)?[:\s]+/i, '')); };
+  var found = null;
+  (orders || []).forEach(function (o) {
+    if (found || o.ttn !== p.ttn || o.status === 'Скасовано') return;
+    if (String(o.msgId || '').split(/[#.]/)[0] === String(mid)) return;
+    if (k(o.print) !== k(p.print) || String(o.type || '') !== String(p.type || '') || String(o.size || '') !== String(p.size || '')) return;
+    found = o;
+  });
+  return found;
+}
+
+
+// ---------- файли дизайнера з гілки «Індивідуалки | Файли» (Юрій, 16.12) ----------
+
+/** Повідомлення з фото/файлом → опис для хабу (без самого файлу: хаб бере його з Telegram за file_id). Інше → null. */
+function bot_indFileInfo(msg) {
+  if (!msg) return null;
+  var from = msg.from || {};
+  var base = { chat: String(msg.chat && msg.chat.id || ''), thread: String(msg.message_thread_id || ''), msg_id: msg.message_id, date: msg.date,
+    from_id: String(from.id || ''), from_name: [from.first_name, from.last_name].filter(Boolean).join(' ') || from.username || '',
+    media_group_id: String(msg.media_group_id || ''), caption: String(msg.caption || '').slice(0, 300) };
+  if (msg.photo && msg.photo.length) {
+    var big = msg.photo.slice().sort(function (a, b) { return (b.width * b.height) - (a.width * a.height); })[0];
+    return Object.assign(base, { kind: 'photo', file_id: big.file_id, file_unique_id: big.file_unique_id, name: '', mime: 'image/jpeg', size: big.file_size || 0 });
+  }
+  var d = msg.document;
+  if (d && (/^image\//i.test(d.mime_type || '') || /\.(png|jpe?g|webp|tiff?|psd|pdf)$/i.test(d.file_name || ''))) {
+    return Object.assign(base, { kind: 'document', file_id: d.file_id, file_unique_id: d.file_unique_id, name: d.file_name || '', mime: d.mime_type || '', size: d.file_size || 0 });
+  }
+  return null;
 }
 
 
@@ -4814,6 +4965,8 @@ var BOT_DS_COLS = ['Час', 'Замовлення KeyCRM', 'Режим', 'Ре�
 var BOT_DS_PROP_KEY = 'KEYCRM_KEY';
 var BOT_DS_PROP_LAST = 'DISPATCH_LAST_TS';
 var BOT_DS_PROP_STATUS = 'DISPATCH_READY_STATUS_ID';
+var BOT_DS_PROP_CANCEL = 'DISPATCH_CANCEL_STATUS_IDS';
+var BOT_DS_PROP_CANCEL_LAST = 'DISPATCH_CANCEL_LAST_TS';
 var BOT_DS_MAX_PER_RUN = 3;
 
 // ---------- KeyCRM ----------
@@ -4868,19 +5021,20 @@ function bot_dsDone_() {
   return out;
 }
 
-function bot_dsLog_(orderId, mode, result, no, ttn, details, order, pkg) {
+function bot_dsLog_(orderId, mode, result, no, ttn, details, order, pkg, extra) {
   var sh = bot_dsLogSheet_();
   sh.appendRow([bot_fmtDateTime(new Date()), String(orderId), mode, result, no || '', ttn ? "'" + ttn : '', String(details || '').slice(0, 1500)]);
-  if (order && result !== 'пропущено') bot_hubReportDispatch_(order, mode, result, no, ttn, details, pkg);
+  if (order && result !== 'пропущено') bot_hubReportDispatch_(order, mode, result, no, ttn, details, pkg, extra);
 }
 
 /** Копія запису в Принт-хаб (черга «вручну» й історія подач). Хаб недоступний — подача не зупиняється. */
-function bot_hubReportDispatch_(order, mode, result, no, ttn, details, pkg) {
+function bot_hubReportDispatch_(order, mode, result, no, ttn, details, pkg, extra) {
   if (!bot_hubEnabled_()) return;
   try {
     var row = { order_id: String(order.id), mode: mode, result: result, nos: String(no || ''), ttn: ttn || '',
       details: String(details || '').slice(0, 1500), items: bot_hubDispatchItems(order), at: new Date().toISOString() };
     if (pkg) row.package = pkg;                                   // для швидкої подачі хабом
+    if (extra) Object.keys(extra).forEach(function (k) { row[k] = extra[k]; });
     bot_hub('post', '/api/dispatches', { rows: [row] });
   } catch (e) { bot_log('УВАГА', 'Принт-хаб: подачу #' + order.id + ' не записано', e.message); }
 }
@@ -5140,7 +5294,7 @@ function bot_dsRichTest(orderId) {
   for (var i = 0; i < plan.items.length; i++) {
     var it = plan.items[i];
     if (it.extra) { it.files = []; continue; }
-    var pick = bot_dsPickFiles(bot_dsWithInks(bot_dsFiles_(it.entry.ids), it.entry.inks), it.item.color);
+    var pick = bot_dsPickFiles(bot_dsWithInks(bot_dsFiles_(it.entry.ids), it.entry.inks, it.entry.sides), it.item.color);
     if (pick.error) return 'не можна показати: ' + pick.error;
     it.files = pick.files;
   }
@@ -5172,6 +5326,7 @@ function bot_dispatchTick() {
   try { bot_dsSubmitFromHub_(); } catch (e) { bot_log('ПОМИЛКА', 'подача з Принт-хабу', e.message); }
   try { bot_dsPrepareFromHub_(); } catch (e) { bot_log('ПОМИЛКА', 'підготовка з Принт-хабу', e.message); }
   try { bot_hubUploadsTick_(); } catch (e) { bot_log('ПОМИЛКА', 'файли з Принт-хабу', e.message); }
+  try { bot_dsCancelTick_(); } catch (e) { bot_log('ПОМИЛКА', 'скасовані після подачі', e.message); }
   if (bot_dsMode_() === 'вимкнено' || !bot_prop(BOT_DS_PROP_KEY)) return;
   if (Date.now() - Number(bot_prop(BOT_DS_PROP_LAST) || 0) < 5 * 60000) return;
   bot_setProp(BOT_DS_PROP_LAST, Date.now());
@@ -5191,6 +5346,7 @@ function bot_dispatchRun() {
     readyStatusId: readyId,
     // без чіткої дати запуску оплачені замовлення автоматично не подаємо (щоб не розіслати весь старий хвіст)
     autoSources: since ? String(bot_setting('DISPATCH_AUTO_SOURCES', '212,216')).split(/[,\s;]+/).filter(Boolean).map(Number) : [],
+    ind: !/^(ні|no|0|вимк)/i.test(String(bot_setting('DISPATCH_IND', 'так')).trim()) && bot_hubEnabled_(),
     sinceMs: since ? since.getTime() : 0
   };
   var orders = bot_dsFetchOrders_(1);
@@ -5221,12 +5377,16 @@ function bot_dsHandleOrder_(order, mapIdx, mode) {
   var plan = bot_dsPlan(order, mapIdx);
   var ttn = bot_dsTtn(order);
   if (plan.action === 'skip') { bot_dsLog_(order.id, mode, 'пропущено', '', ttn, plan.reason); return 'пропущено'; }
+  if (plan.action === 'ind') {
+    if (bot_hubEnabled_()) return bot_dsIndToHub_(order, plan, mode);
+    plan = { action: 'manual', reason: 'індивідуальний принт (Принт-хаб не підключено)' };
+  }
   if (plan.action === 'post') {
     // файли під колір кожної речі
     for (var i = 0; i < plan.items.length; i++) {
       var it = plan.items[i];
       if (it.extra) { it.files = []; continue; }
-      var pick = bot_dsPickFiles(bot_dsWithInks(bot_dsFiles_(it.entry.ids), it.entry.inks), it.item.color);
+      var pick = bot_dsPickFiles(bot_dsWithInks(bot_dsFiles_(it.entry.ids), it.entry.inks, it.entry.sides), it.item.color);
       if (pick.error) { plan = { action: 'manual', reason: '«' + it.item.name + '»: ' + pick.error }; break; }
       it.files = pick.files;
     }
@@ -5402,7 +5562,12 @@ function bot_dsOutboxTick_() {
       if (clash.length) bot_sendToOwners('⚠️ Хаб подав #' + bot_esc(r.order_id) + ' з №' + bot_esc(r.nos) + ', але такий № уже є в таблиці (рядок ' + clash[0]._row + '). Перевірте нумерацію в групі.');
       bot_handleOrderMessage(r.msg, r.caption, false);
       if (!r.files_ok && (r.files || []).length) {
-        bot_dsSendFiles_(r.msg.chat.id, r.msg.message_thread_id || bot_setting('ORDERS_THREAD_ID'), r.files.map(function (f) { return { id: f.drive_id, label: f.label }; }));
+        var th = r.msg.message_thread_id || bot_setting('ORDERS_THREAD_ID');
+        var drive = r.files.filter(function (f) { return f.drive_id; });
+        if (drive.length) bot_dsSendFiles_(r.msg.chat.id, th, drive.map(function (f) { return { id: f.drive_id, label: f.label }; }));
+        r.files.filter(function (f) { return !f.drive_id && f.tg; }).forEach(function (f) {   // файли дизайнера — з Telegram
+          bot_tg('sendDocument', { chat_id: r.msg.chat.id, message_thread_id: Number(th) || undefined, document: f.tg, caption: f.label || '' });
+        });
       }
       var order = bot_kc('get', '/order/' + encodeURIComponent(r.order_id) + '?include=products.offer,tags,shipping');
       var done = Number(bot_setting('DISPATCH_DONE_STATUS_ID', '44')) || 44;
@@ -5417,6 +5582,111 @@ function bot_dsOutboxTick_() {
   });
   if (n) { try { bot_hubMirrorTick_(true); } catch (e) { /* наступного разу */ } }
   return n;
+}
+
+
+// ---------- індивідуальні замовлення (Юрій, 16.12) ----------
+
+/**
+ * Індивідуальне замовлення: підпис з номерами-заглушками («Принт нижче») + картинки з KeyCRM → Принт-хаб.
+ * Хаб порівнює картинку з макетами дизайнера з гілки «Індивідуалки | Файли» і подає в групу з його файлами.
+ */
+function bot_dsIndToHub_(order, plan, mode) {
+  var S = BOT_DS_SENTINEL;
+  var blocks = plan.items.map(function (x, k) { return x.extra ? bot_dsExtraLines(S + k, x.item) : bot_dsIndLines(S + k, x.item); });
+  var caption = bot_dsCaption(blocks, plan.ttn, plan.urgent);
+  var details = plan.items.map(function (x, k) { return (S + k) + ': ' + x.item.name + (x.extra ? ' (у посилку)' : ' · ' + [x.item.type, x.item.color, x.item.size].join(' / ')); }).join('\n');
+  var atts = [];
+  try {
+    var full = bot_kc('get', '/order/' + order.id + '?include=attachments.file');
+    atts = (full.attachments || []).map(function (a) { return a.file || {}; })
+      .filter(function (f) { return /^image\//i.test(f.mime_type || '') && /^https:\/\//.test(f.url || ''); })
+      .map(function (f) { return f.url; });
+  } catch (e) { bot_log('УВАГА', 'файли замовлення #' + order.id, e.message); }
+  var ind = { attachments: atts, package: { v: 1, n: plan.items.length, ttn: plan.ttn, urgent: !!plan.urgent, caption: caption,
+    caption_html: bot_dsCaptionHtml(caption), details: details } };
+  var why = 'індивідуальне замовлення: хаб шукає файли дизайнера за картинкою' + (atts.length ? '' : ' (у KeyCRM немає картинки — оберіть набір у хабі)');
+  bot_dsLog_(order.id, mode, 'вручну', '', plan.ttn, why, order, null, { ind: ind });
+  return 'індивідуальне → хаб';
+}
+
+/** Файл дизайнера з гілки «Індивідуалки | Файли» → у чергу для хабу (надсилаємо пачкою в кінці опитування). */
+function bot_indCapture_(msg) {
+  var f = bot_indFileInfo(msg);
+  if (!f) return;
+  var q = [];
+  try { q = JSON.parse(bot_prop('IND_QUEUE') || '[]'); } catch (e) { q = []; }
+  q.push(f);
+  bot_setProp('IND_QUEUE', JSON.stringify(q.slice(-60)));
+}
+
+function bot_indFlush_() {
+  var raw = bot_prop('IND_QUEUE');
+  if (!raw || raw === '[]' || !bot_hubEnabled_()) return 0;
+  var q = JSON.parse(raw);
+  bot_hub('post', '/api/ind-files', { files: q });
+  bot_setProp('IND_QUEUE', '[]');
+  return q.length;
+}
+
+// ---------- скасовані після подачі (Юрій, 16.12) ----------
+
+/** ID статусів скасування в KeyCRM (раз на добу). */
+function bot_dsCancelStatusIds_() {
+  var cached = String(bot_prop(BOT_DS_PROP_CANCEL) || '');
+  if (cached && Date.now() - Number(cached.split('|')[0]) < 864e5) {
+    var c = cached.split('|')[1] || '';
+    return c ? c.split(',').map(Number) : [];
+  }
+  var st = bot_kc('get', '/order/status?limit=50');
+  var ids = bot_dsCancelStatuses((st && st.data) || []);
+  bot_setProp(BOT_DS_PROP_CANCEL, Date.now() + '|' + ids.join(','));
+  return ids;
+}
+
+/** Дата рядка «Замовлень» у мс (дата — Date або «дд.мм.рррр»). */
+function bot_dsRowMs_(r) {
+  if (r.date && typeof r.date.getTime === 'function') return r.date.getTime();
+  var d = bot_parseDate(String(r.date || ''));
+  return d ? d.getTime() : 0;
+}
+
+/**
+ * Раз на 15 хв (робочий режим): замовлення, скасовані в KeyCRM після подачі за останні 3 дні →
+ * відповідь у групі «не друкувати», рядки в таблиці «Скасовано» з собівартістю 0 (як /cancel), запис у журнал і хаб.
+ */
+function bot_dsCancelTick_() {
+  if (bot_dsMode_() !== 'робочий' || !bot_prop(BOT_DS_PROP_KEY)) return;
+  if (String(bot_setting('DISPATCH_CANCEL', 'так')).toLowerCase() === 'ні') return;
+  if (Date.now() - Number(bot_prop(BOT_DS_PROP_CANCEL_LAST) || 0) < 15 * 60000) return;
+  bot_setProp(BOT_DS_PROP_CANCEL_LAST, Date.now());
+  var ids = bot_dsCancelStatusIds_();
+  if (!ids.length) return;
+  var orders = [];
+  ids.forEach(function (id) { orders = orders.concat(bot_dsFetchOrders_(id)); });
+  if (!orders.length) return;
+  bot_dsCancelPlan(bot_readOrders(), orders, Date.now(), 3, bot_dsRowMs_).forEach(bot_dsCancelGroup_);
+}
+
+function bot_dsCancelGroup_(g) {
+  var marked = [];
+  bot_withLock(function () {
+    var keep = {};
+    g.rows.forEach(function (r) { keep[r._row] = r.no; });
+    var rows = bot_readOrders().filter(function (o) { return keep[o._row] === o.no && o.status === 'В роботі' && o.paid !== 'Оплачено'; });
+    if (!rows.length) return;
+    bot_patchOrders(rows.map(function (o) {
+      return { row: o._row, fields: { status: 'Скасовано', cost: 0, note: (o.note ? o.note + '; ' : '') + 'Скасовано в KeyCRM #' + g.orderId + ' після подачі, було ' + bot_fmtNum(o.cost) + ' грн' } };
+    }));
+    marked = rows;
+  });
+  if (!marked.length) return;
+  var chatId = bot_setting('GROUP_CHAT_ID'), thread = bot_setting('ORDERS_THREAD_ID');
+  if (chatId && thread) bot_send(chatId, bot_dsCancelText(g), { thread: thread, replyTo: /^\d+$/.test(g.msg) ? g.msg : '' });
+  var nos = g.nos.join(', ');
+  bot_sendToOwners('❌ Замовлення KeyCRM <b>#' + g.orderId + '</b> скасували після подачі (№' + nos + '). Написав у групу «не друкувати»; у таблиці статус «Скасовано», собівартість 0.');
+  bot_dsLog_(g.orderId, 'робочий', 'скасовано', nos, g.ttn, 'скасовано в KeyCRM після подачі', g.order);
+  bot_log('ІНФО', 'скасовано після подачі #' + g.orderId, '№' + nos);
 }
 
 

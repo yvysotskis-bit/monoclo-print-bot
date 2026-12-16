@@ -76,6 +76,7 @@ function bot_handleOrderMessage(msg, caption, edited) {
     var orders = bot_readOrders();
     var priceRows = bot_readPriceRows();
     var react = null;                                              // реакція на повідомлення: 👌 або ✍ (одна на все повідомлення)
+    var dups = [];                                                 // можливі дублі вже поданих замовлень
 
     list.forEach(function (p, idx) {
       var key = bot_msgKey(mid, idx);
@@ -125,6 +126,8 @@ function bot_handleOrderMessage(msg, caption, edited) {
         return;
       }
       var b = bot_buildOrderFields_(p, orderDate, priceRows, 'В роботі');
+      var twin = bot_dsDupTwin(orders, p, mid);                    // та сама ТТН, принт і розмір з іншого повідомлення (Юрій, 16.12)
+      if (twin) { b.issues.push('можливий дубль №' + twin.no); b.yellow.push('print'); dups.push({ no: p.no, twin: twin.no }); }
       var row = b.fields;
       row.stage = p.ttn ? '' : 'Немає ТТН';
       row.status = 'В роботі'; row.paid = 'Не оплачено'; row.msgId = key;
@@ -138,6 +141,11 @@ function bot_handleOrderMessage(msg, caption, edited) {
     });
 
     if (react) bot_react(chat.id, msg.message_id, react);
+    if (dups.length) {
+      var dTxt = dups.map(function (d) { return '№' + d.no + ' = №' + d.twin; }).join(', ');
+      bot_send(chat.id, '⚠️ <b>Схоже на дубль:</b> ' + dTxt + ' (та сама ТТН, принт і розмір уже подані). Друкуйте, будь ласка, один раз.',
+        { thread: thread !== '0' ? thread : '', replyTo: msg.message_id });   // власнику вже пише «✍️ … можливий дубль» вище
+    }
   });
 }
 
