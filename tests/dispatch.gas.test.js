@@ -447,3 +447,78 @@ test('Скасовані після подачі (Юрій, 16.12): відпов
   // старе замовлення №3400 (без замовлення KeyCRM у скасованих) не чіпаємо
   assert.equal(env.ctx.bot_readOrders().find(o => o.no === 3400).status, 'В роботі');
 });
+
+test('Індивідуальні (Юрій, 16.12): файли з гілки дизайнера → хаб; оплачене індивідуальне → хаб з підписом «Принт нижче» і картинкою KeyCRM; запис подачі хабу з файлами з Telegram', () => {
+  const env = setup();
+  env.props.HUB_URL = 'https://hub.test/'; env.props.HUB_KEY = 'k';
+  const calls = []; let outbox = [];
+  env.ctx.bot_hub = (method, path, body) => {
+    calls.push({ method, path, body });
+    if (path === '/api/map') return { ok: true, rows: [] };
+    if (/^\/api\/(prepare-orders|submit|retry)$/.test(path)) return { ok: true, orders: [], overrides: {} };
+    if (path === '/api/outbox') return { ok: true, rows: outbox };
+    return { ok: true, saved: 1 };
+  };
+  const kc = env.state.keycrm;
+  env.state.keycrm = (method, path, body) => {
+    const m = method === 'get' && path.match(/^\/order\/(\d+)\?/);
+    if (m) { const o = env.kc.orders.find(x => x.id === Number(m[1])); return o ? JSON.parse(JSON.stringify(o)) : { __code: 404, message: 'not found' }; }
+    return kc(method, path, body);
+  };
+
+  // 1) /bind ind у гілці дизайнера іншої групи; фото й файли звідти → черга → хаб пачкою
+  const IND = -1009999, IND_T = 9;
+  const gmsg = (id, extra) => Object.assign({ message_id: id, date: 1765900000 + id, chat: { id: IND, type: 'supergroup' }, message_thread_id: IND_T, is_topic_message: true, from: { id: 77, first_name: 'Денис' } }, extra);
+  env.ctx.bot_handleUpdate({ message: gmsg(1, { text: '/bind ind', from: { id: OWNER } }) });
+  assert.equal(String(env.ctx.bot_setting('IND_CHAT_ID')), String(IND));
+  assert.equal(String(env.ctx.bot_setting('GROUP_CHAT_ID')), String(GROUP), 'група виробництва не змінилась');
+  env.ctx.bot_handleUpdate({ message: gmsg(2, { photo: [{ file_id: 'small', file_unique_id: 's', width: 90, height: 90 }, { file_id: 'PH1', file_unique_id: 'uPH1', width: 1280, height: 1600, file_size: 200000 }] }) });
+  env.ctx.bot_handleUpdate({ message: gmsg(3, { document: { file_id: 'DOC1', file_unique_id: 'uDOC1', file_name: 'tyareg.png', mime_type: 'image/png', file_size: 5e6 } }) });
+  env.ctx.bot_handleUpdate({ message: gmsg(4, { text: 'просто текст' }) });
+  env.ctx.bot_handleUpdate({ message: gmsg(5, { document: { file_id: 'DOC2', file_unique_id: 'uDOC2', file_name: 'tyareg.tif', mime_type: 'image/tiff', file_size: 24e6 } }) });
+  env.ctx.bot_handleUpdate({ message: gmsg(6, { message_thread_id: 3, document: { file_id: 'X', file_unique_id: 'uX', file_name: 'other.png', mime_type: 'image/png' } }) });
+  assert.equal(env.ctx.bot_indFlush_(), 3);
+  const sentFiles = calls.find(c => c.path === '/api/ind-files').body.files;
+  assert.deepEqual(J2(sentFiles.map(f => [f.kind, f.file_id, f.name, f.from_name])), [['photo', 'PH1', '', 'Денис'], ['document', 'DOC1', 'tyareg.png', 'Денис'], ['document', 'DOC2', 'tyareg.tif', 'Денис']]);
+  assert.equal(env.ctx.bot_indFlush_(), 0, 'черга порожня');
+  assert.equal(env.ctx.bot_readOrders().length, 1, 'файли дизайнера не стають замовленнями');
+
+  // 2) оплачене індивідуальне з Instagram (джерело 198) → «вручну» в хаб з пакетом і картинкою
+  env.ctx.bot_dsSetMode_('робочий');
+  env.ctx.bot_setSetting('DISPATCH_SINCE', '07.10.2026 09:00');
+  env.kc.orders.push(order(47060, [{ name: 'Індивідуальний Принт Monoclo', sku: 'IND-MC-TS-1', quantity: 1, price: 1450, properties: [{ name: 'Колір', value: 'Білий' }, { name: 'Розмір', value: 'XS' }] }],
+    { source_id: 198, tags: [{ name: 'Індивідуальне замовлення | Monoclo' }], attachments: [{ file: { url: 'https://keycrm.s3.test/v.jpg', mime_type: 'image/jpeg' } }, { file: { url: 'https://keycrm.s3.test/a.pdf', mime_type: 'application/pdf' } }] }));
+  env.kc.orders.push(order(47061, [{ name: 'Індивідуальний Принт Monoclo', sku: 'IND-MC-0022', quantity: 1, properties: [{ name: 'Колір', value: 'Чорний' }, { name: 'Розмір', value: 'L' }] }, P('Футболка Monoclo Formula 1 Christmas Tree - Чорний / L')], { source_id: 198 }));
+  calls.length = 0;
+  const out = env.ctx.bot_dispatchRun();
+  assert.match(out, /#47060: індивідуальне → хаб/);
+  assert.match(out, /#47061: вручну/, 'змішане — вручну');
+  const rows = calls.filter(c => c.path === '/api/dispatches').map(c => c.body.rows[0]);
+  const r0 = rows.find(r => r.order_id === '47060');
+  assert.equal(r0.result, 'вручну');
+  assert.match(r0.details, /^індивідуальне замовлення/);
+  assert.deepEqual(J2(r0.ind.attachments), ['https://keycrm.s3.test/v.jpg']);
+  assert.equal(r0.ind.package.caption, '990000. Принт нижче\nФутболка біла\nXS\nПринт як на візуалі\n\n' + r0.ttn);
+  assert.equal(r0.ind.package.n, 1);
+  assert.match(rows.find(r => r.order_id === '47061').details, /індивідуальний принт разом з іншими/);
+  assert.equal(env.tg.sent.filter(s => /47060/.test(s.text || '')).length, 0, 'власнику «вручну» не пишемо — шукає хаб');
+  assert.equal(env.kc.puts.length, 0);
+
+  // 3) хаб подав у групу з файлами дизайнера (файли не дійшли) → рядок у таблиці, статус 44, файли з Telegram
+  const caption = r0.ind.package.caption.replace(/\b990000\b/g, '3401');
+  outbox = [{ id: 9, order_id: '47060', nos: '3401', first_no: 3401, n: 1, ttn: r0.ttn, caption, files_ok: false, details: 'x',
+    files: [{ drive_id: '', name: 'tyareg.png', tg: 'DOC1', label: '3401 · від дизайнера' }],
+    msg: { message_id: 5100, date: Math.floor(Date.now() / 1000), chat: { id: GROUP, type: 'supergroup' }, message_thread_id: ORD_T, is_topic_message: true } }];
+  env.ctx.bot_dsOutboxTick_();
+  const rws = env.ctx.bot_readOrders();
+  assert.equal(rws.length, 2);
+  assert.equal(rws[1].no, 3401);
+  assert.equal(rws[1].type, 'Футболка');
+  assert.equal(rws[1].color, 'Білий');
+  assert.equal(rws[1].size, 'XS');
+  assert.equal(rws[1].cost, 420);
+  const doc = env.tg.sent.find(s => s.method === 'sendDocument' && s.document === 'DOC1');
+  assert.ok(doc, 'файл дизайнера дослано з Telegram');
+  assert.equal(doc.caption, '3401 · від дизайнера');
+  assert.deepEqual(env.kc.puts.map(p => [p.path, p.body.status_id]), [['/order/47060', 44]]);
+});

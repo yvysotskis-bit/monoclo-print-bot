@@ -70,19 +70,20 @@ function bot_dsDone_() {
   return out;
 }
 
-function bot_dsLog_(orderId, mode, result, no, ttn, details, order, pkg) {
+function bot_dsLog_(orderId, mode, result, no, ttn, details, order, pkg, extra) {
   var sh = bot_dsLogSheet_();
   sh.appendRow([bot_fmtDateTime(new Date()), String(orderId), mode, result, no || '', ttn ? "'" + ttn : '', String(details || '').slice(0, 1500)]);
-  if (order && result !== 'пропущено') bot_hubReportDispatch_(order, mode, result, no, ttn, details, pkg);
+  if (order && result !== 'пропущено') bot_hubReportDispatch_(order, mode, result, no, ttn, details, pkg, extra);
 }
 
 /** Копія запису в Принт-хаб (черга «вручну» й історія подач). Хаб недоступний — подача не зупиняється. */
-function bot_hubReportDispatch_(order, mode, result, no, ttn, details, pkg) {
+function bot_hubReportDispatch_(order, mode, result, no, ttn, details, pkg, extra) {
   if (!bot_hubEnabled_()) return;
   try {
     var row = { order_id: String(order.id), mode: mode, result: result, nos: String(no || ''), ttn: ttn || '',
       details: String(details || '').slice(0, 1500), items: bot_hubDispatchItems(order), at: new Date().toISOString() };
     if (pkg) row.package = pkg;                                   // для швидкої подачі хабом
+    if (extra) Object.keys(extra).forEach(function (k) { row[k] = extra[k]; });
     bot_hub('post', '/api/dispatches', { rows: [row] });
   } catch (e) { bot_log('УВАГА', 'Принт-хаб: подачу #' + order.id + ' не записано', e.message); }
 }
@@ -394,6 +395,7 @@ function bot_dispatchRun() {
     readyStatusId: readyId,
     // без чіткої дати запуску оплачені замовлення автоматично не подаємо (щоб не розіслати весь старий хвіст)
     autoSources: since ? String(bot_setting('DISPATCH_AUTO_SOURCES', '212,216')).split(/[,\s;]+/).filter(Boolean).map(Number) : [],
+    ind: !/^(ні|no|0|вимк)/i.test(String(bot_setting('DISPATCH_IND', 'так')).trim()) && bot_hubEnabled_(),
     sinceMs: since ? since.getTime() : 0
   };
   var orders = bot_dsFetchOrders_(1);
@@ -424,6 +426,10 @@ function bot_dsHandleOrder_(order, mapIdx, mode) {
   var plan = bot_dsPlan(order, mapIdx);
   var ttn = bot_dsTtn(order);
   if (plan.action === 'skip') { bot_dsLog_(order.id, mode, 'пропущено', '', ttn, plan.reason); return 'пропущено'; }
+  if (plan.action === 'ind') {
+    if (bot_hubEnabled_()) return bot_dsIndToHub_(order, plan, mode);
+    plan = { action: 'manual', reason: 'індивідуальний принт (Принт-хаб не підключено)' };
+  }
   if (plan.action === 'post') {
     // файли під колір кожної речі
     for (var i = 0; i < plan.items.length; i++) {
@@ -605,7 +611,12 @@ function bot_dsOutboxTick_() {
       if (clash.length) bot_sendToOwners('⚠️ Хаб подав #' + bot_esc(r.order_id) + ' з №' + bot_esc(r.nos) + ', але такий № уже є в таблиці (рядок ' + clash[0]._row + '). Перевірте нумерацію в групі.');
       bot_handleOrderMessage(r.msg, r.caption, false);
       if (!r.files_ok && (r.files || []).length) {
-        bot_dsSendFiles_(r.msg.chat.id, r.msg.message_thread_id || bot_setting('ORDERS_THREAD_ID'), r.files.map(function (f) { return { id: f.drive_id, label: f.label }; }));
+        var th = r.msg.message_thread_id || bot_setting('ORDERS_THREAD_ID');
+        var drive = r.files.filter(function (f) { return f.drive_id; });
+        if (drive.length) bot_dsSendFiles_(r.msg.chat.id, th, drive.map(function (f) { return { id: f.drive_id, label: f.label }; }));
+        r.files.filter(function (f) { return !f.drive_id && f.tg; }).forEach(function (f) {   // файли дизайнера — з Telegram
+          bot_tg('sendDocument', { chat_id: r.msg.chat.id, message_thread_id: Number(th) || undefined, document: f.tg, caption: f.label || '' });
+        });
       }
       var order = bot_kc('get', '/order/' + encodeURIComponent(r.order_id) + '?include=products.offer,tags,shipping');
       var done = Number(bot_setting('DISPATCH_DONE_STATUS_ID', '44')) || 44;
@@ -622,6 +633,50 @@ function bot_dsOutboxTick_() {
   return n;
 }
 
+
+// ---------- індивідуальні замовлення (Юрій, 16.12) ----------
+
+/**
+ * Індивідуальне замовлення: підпис з номерами-заглушками («Принт нижче») + картинки з KeyCRM → Принт-хаб.
+ * Хаб порівнює картинку з макетами дизайнера з гілки «Індивідуалки | Файли» і подає в групу з його файлами.
+ */
+function bot_dsIndToHub_(order, plan, mode) {
+  var S = BOT_DS_SENTINEL;
+  var blocks = plan.items.map(function (x, k) { return x.extra ? bot_dsExtraLines(S + k, x.item) : bot_dsIndLines(S + k, x.item); });
+  var caption = bot_dsCaption(blocks, plan.ttn, plan.urgent);
+  var details = plan.items.map(function (x, k) { return (S + k) + ': ' + x.item.name + (x.extra ? ' (у посилку)' : ' · ' + [x.item.type, x.item.color, x.item.size].join(' / ')); }).join('\n');
+  var atts = [];
+  try {
+    var full = bot_kc('get', '/order/' + order.id + '?include=attachments.file');
+    atts = (full.attachments || []).map(function (a) { return a.file || {}; })
+      .filter(function (f) { return /^image\//i.test(f.mime_type || '') && /^https:\/\//.test(f.url || ''); })
+      .map(function (f) { return f.url; });
+  } catch (e) { bot_log('УВАГА', 'файли замовлення #' + order.id, e.message); }
+  var ind = { attachments: atts, package: { v: 1, n: plan.items.length, ttn: plan.ttn, urgent: !!plan.urgent, caption: caption,
+    caption_html: bot_dsCaptionHtml(caption), details: details } };
+  var why = 'індивідуальне замовлення: хаб шукає файли дизайнера за картинкою' + (atts.length ? '' : ' (у KeyCRM немає картинки — оберіть набір у хабі)');
+  bot_dsLog_(order.id, mode, 'вручну', '', plan.ttn, why, order, null, { ind: ind });
+  return 'індивідуальне → хаб';
+}
+
+/** Файл дизайнера з гілки «Індивідуалки | Файли» → у чергу для хабу (надсилаємо пачкою в кінці опитування). */
+function bot_indCapture_(msg) {
+  var f = bot_indFileInfo(msg);
+  if (!f) return;
+  var q = [];
+  try { q = JSON.parse(bot_prop('IND_QUEUE') || '[]'); } catch (e) { q = []; }
+  q.push(f);
+  bot_setProp('IND_QUEUE', JSON.stringify(q.slice(-60)));
+}
+
+function bot_indFlush_() {
+  var raw = bot_prop('IND_QUEUE');
+  if (!raw || raw === '[]' || !bot_hubEnabled_()) return 0;
+  var q = JSON.parse(raw);
+  bot_hub('post', '/api/ind-files', { files: q });
+  bot_setProp('IND_QUEUE', '[]');
+  return q.length;
+}
 
 // ---------- скасовані після подачі (Юрій, 16.12) ----------
 

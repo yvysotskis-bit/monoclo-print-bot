@@ -243,6 +243,7 @@ function bot_poll() {
   try {
     try { bot_pollUpdates_(started); } catch (e) { bot_log('ПОМИЛКА', 'опитування Telegram', e.message); }
     try { bot_flushDeletes(); } catch (e) { bot_log('ПОМИЛКА', 'flushDeletes', e.message); }
+    try { bot_indFlush_(); } catch (e) { bot_log('ПОМИЛКА', 'файли індивідуалок → хаб', e.message); }
     if (Date.now() - started < 150000) {
       try { bot_tickScheduled(started); } catch (e) { bot_log('ПОМИЛКА', 'tickScheduled', e.message); }
     }
@@ -300,6 +301,13 @@ function bot_onMessage(msg, edited) {
     if (cmd && cmd.cmd === 'bind') {
       if (!bot_isOwner(from.id)) return;
       return bot_cmdBind(msg, cmd.arg);
+    }
+    // гілка дизайнера «Індивідуалки | Файли»: файли → Принт-хаб (Юрій, 16.12)
+    var indChat = bot_setting('IND_CHAT_ID');
+    if (indChat && String(chat.id) === String(indChat)) {
+      var indThread = String(bot_setting('IND_THREAD_ID') || '0');
+      if (!edited && (indThread === '0' || bot_threadOf(msg) === indThread)) bot_indCapture_(msg);
+      if (String(indChat) !== String(bot_setting('GROUP_CHAT_ID'))) return;
     }
     var groupId = bot_setting('GROUP_CHAT_ID');
     if (!groupId || String(chat.id) !== String(groupId)) return;                       // чужа група
@@ -370,8 +378,15 @@ function bot_cmdBind(msg, arg) {
   var what = String(arg || '').trim().toLowerCase();
   var chatId = msg.chat.id, thread = bot_threadOf(msg);
   var opts = thread !== '0' ? { thread: thread } : {};
+  if (what === 'ind') {                                              // гілка «Індивідуалки | Файли» (може бути в іншій групі)
+    bot_withLock(function () { bot_setSetting('IND_CHAT_ID', chatId); bot_setSetting('IND_THREAD_ID', thread); });
+    bot_log('ІНФО', 'bind ind', 'chat ' + chatId + ' thread ' + thread);
+    var ri = bot_send(chatId, '✅ Готово: файли з цієї гілки передаю в Принт-хаб для індивідуальних замовлень.', opts);
+    if (ri.ok) bot_scheduleDelete(chatId, ri.result.message_id, 10);
+    return;
+  }
   if (what !== 'orders' && what !== 'report') {
-    var r0 = bot_send(chatId, 'Напишіть <code>/bind orders</code> (гілка замовлень) або <code>/bind report</code> (гілка звіту).', opts);
+    var r0 = bot_send(chatId, 'Напишіть <code>/bind orders</code> (гілка замовлень), <code>/bind report</code> (гілка звіту) або <code>/bind ind</code> (файли індивідуалок).', opts);
     if (r0.ok) bot_scheduleDelete(chatId, r0.result.message_id, 15);
     return;
   }

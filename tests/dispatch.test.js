@@ -300,3 +300,24 @@ test('Дубль ручної подачі: та сама ТТН, принт, т
   assert.equal(B.bot_dsDupTwin([{ ...orders[0], status: 'Скасовано' }], p, '950'), null);
   assert.equal(B.bot_dsDupTwin(orders, { ...p, ttn: '' }, '950'), null);
 });
+
+test('Індивідуальні: тип з артикулу, план «ind», файл дизайнера з повідомлення', () => {
+  const ip = (sku, color, size, name) => prod(name || 'Індивідуальний Принт Monoclo', { sku, properties: [{ name: 'Колір', value: color }, { name: 'Розмір', value: size }] });
+  assert.equal(B.bot_dsItemInfo(ip('IND-MC-TS-15', 'Білий', 'XS')).type, 'Футболка');
+  assert.equal(B.bot_dsItemInfo(ip('IND-MC-0020', 'Чорний', 'S')).type, 'Худі фліс');
+  assert.equal(B.bot_dsItemInfo(ip('noflis-12', 'Чорний', 'S')).type, 'Худі не утеплене');
+  const o = { id: 1, products: [ip('IND-MC-TS-1', 'Білий', 'XS'), prod('Листівка Monoclo «З Новим роком» (Ялинка)')], shipping: { tracking_code: '20451618420162' }, tags: [] };
+  const plan = B.bot_dsPlan(o, B.bot_dsMapIndex(MAP));
+  assert.equal(plan.action, 'ind');
+  assert.equal(plan.items.length, 2);
+  assert.deepEqual(J(B.bot_dsIndLines(3501, plan.items[0].item)), ['3501. Принт нижче', 'Футболка біла', 'XS', 'Принт як на візуалі']);
+  assert.equal(B.bot_dsPlan(Object.assign({}, o, { shipping: {} }), B.bot_dsMapIndex(MAP)).reason, 'немає ТТН');
+  assert.match(B.bot_dsPlan({ products: [ip('IND-MC-1', 'Чорний', '')], shipping: o.shipping }, {}).reason, /невідомий розмір/);
+  assert.equal(B.bot_dsIsInd(o), true);
+  assert.equal(B.bot_dsTrigger(Object.assign({ status_id: 1, payment_status: 'paid', source_id: 198, created_at: '2026-12-16 18:00:00' }, o), { autoSources: [212], sinceMs: Date.parse('2026-12-16T10:00:00Z'), ind: true }), 'paid');
+  assert.equal(B.bot_dsTrigger(Object.assign({ status_id: 1, payment_status: 'paid', source_id: 198, created_at: '2026-12-16 18:00:00' }, o), { autoSources: [212], sinceMs: Date.parse('2026-12-16T10:00:00Z'), ind: false }), '');
+  const f = B.bot_indFileInfo({ message_id: 5, date: 1, chat: { id: -1 }, from: { id: 7, first_name: 'Ліза' }, document: { file_id: 'a', file_unique_id: 'b', file_name: 'x.tif', mime_type: 'image/tiff', file_size: 9 } });
+  assert.equal(f.kind, 'document'); assert.equal(f.name, 'x.tif'); assert.equal(f.from_name, 'Ліза');
+  assert.equal(B.bot_indFileInfo({ message_id: 6, chat: { id: -1 }, text: 'привіт' }), null);
+  assert.equal(B.bot_indFileInfo({ message_id: 6, chat: { id: -1 }, document: { file_id: 'a', file_unique_id: 'b', file_name: 'x.zip', mime_type: 'application/zip' } }), null);
+});

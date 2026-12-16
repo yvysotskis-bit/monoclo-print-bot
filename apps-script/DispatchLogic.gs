@@ -54,7 +54,12 @@ function bot_dsItemInfo(p) {
   var extra = bot_dsExtraLabel(name);
   if (extra) { res.kind = 'extra'; res.label = extra; return res; }   // стікерпак / листівка / шкарпетки їдуть у тій самій посилці
   if (BOT_DS_SKIP_RE_.test(name)) { res.kind = 'skip'; return res; }
-  if (BOT_DS_CUSTOM_RE_.test(name) || BOT_DS_CUSTOM_RE_.test(sku)) { res.kind = 'custom'; return res; }
+  if (BOT_DS_CUSTOM_RE_.test(name) || BOT_DS_CUSTOM_RE_.test(sku)) {
+    // тип речі з артикулу (Юрій, 16.12): IND-MC-TS-… — футболка; noflis… — худі без флісу; інші IND-MC-… — худі з флісом
+    res.kind = 'custom';
+    res.type = /(^|-)TS-/i.test(sku) || /футболк/i.test(name) ? 'Футболка' : /^noflis/i.test(sku) || /без\s+фліс|не\s*утепл/i.test(name) ? 'Худі не утеплене' : 'Худі фліс';
+    return res;
+  }
   if (/подарунок\s+барабан/i.test(name)) { res.kind = 'unknown'; res.reason = 'подарунок барабана — принт щоразу інший, подайте вручну'; return res; }
 
   var t = sp.title.toLowerCase();
@@ -364,6 +369,9 @@ function bot_dsTrigger(order, cfg) {
   var created = Date.parse(String(order.created_at || '').replace(' ', 'T'));
   if (Number(order.status_id) === 1 && order.payment_status === 'paid' && bot_isTtn(bot_dsTtn(order)) &&
       (cfg.autoSources || []).indexOf(Number(order.source_id)) >= 0 && (!cfg.sinceMs || (created && created >= cfg.sinceMs))) return 'paid';
+  // індивідуальні (Instagram): оплачено й є ТТН → у хаб, який шукає файли дизайнера (Юрій, 16.12)
+  if (cfg.ind && cfg.sinceMs && Number(order.status_id) === 1 && order.payment_status === 'paid' && bot_isTtn(bot_dsTtn(order)) &&
+      bot_dsIsInd(order) && created && created >= cfg.sinceMs) return 'paid';
   return '';
 }
 
@@ -373,15 +381,29 @@ function bot_dsTrigger(order, cfg) {
  *   {action:'skip', reason}     — друкувати нічого (лише аксесуари / кепки / графіт)
  *   {action:'manual', reason}   — треба людина (немає в «Мапі», індивідуальний принт, немає ТТН…)
  */
+/** Чи є в замовленні індивідуальна позиція («Індивідуальний Принт Monoclo», IND-MC-…). */
+function bot_dsIsInd(order) {
+  return ((order && order.products) || []).some(function (p) { return bot_dsItemInfo(p).kind === 'custom'; });
+}
+
+/** Рядки індивідуальної позиції: «3501. Принт нижче / Футболка біла / XS / Принт як на візуалі». */
+function bot_dsIndLines(no, item) {
+  return [no + '. Принт нижче', bot_itemLabel(item.type, item.color), item.size, 'Принт як на візуалі', item.comment ? 'Коментар: ' + item.comment : ''].filter(Boolean);
+}
+
 function bot_dsPlan(order, mapIdx) {
   var ttn = bot_dsTtn(order);
-  var items = [], excluded = [], problems = [], extras = [];
+  var items = [], excluded = [], problems = [], extras = [], customs = [];
   ((order && order.products) || []).forEach(function (p) {
     var it = bot_dsItemInfo(p);
     if (it.kind === 'skip') return;
     if (it.kind === 'extra') { for (var e = 0; e < it.qty; e++) extras.push({ item: it, extra: true }); return; }
     if (it.kind === 'excluded') { excluded.push(it.name + ' (' + it.reason + ')'); return; }
-    if (it.kind === 'custom') { problems.push('індивідуальний принт «' + it.name + '»'); return; }
+    if (it.kind === 'custom') {
+      if (!it.size || !it.color) { problems.push('індивідуальний принт «' + it.name + '»: невідомий ' + (it.size ? 'колір' : 'розмір')); return; }
+      for (var c = 0; c < it.qty; c++) customs.push({ item: it, custom: true });
+      return;
+    }
     if (it.kind === 'unknown') { problems.push('«' + it.name + '»: ' + (it.reason || 'не розпізнано')); return; }
     var entry = mapIdx[it.key];
     if (!entry) { problems.push('«' + it.title + '» немає в «Мапі принтів» (або рядок не перевірено)'); return; }
@@ -390,6 +412,12 @@ function bot_dsPlan(order, mapIdx) {
     if (!entry.ids.length) { problems.push('«' + it.title + '»: у «Мапі» немає файлів'); return; }
     for (var q = 0; q < it.qty; q++) items.push({ item: it, entry: entry });
   });
+  if (customs.length && !problems.length && !items.length) {
+    // лише індивідуальні (+ супутні речі): файли дає дизайнер, шукає їх Принт-хаб за картинкою
+    if (!bot_isTtn(ttn)) return { action: 'manual', reason: 'немає ТТН', excluded: excluded };
+    return { action: 'ind', items: customs.concat(extras), excluded: excluded, urgent: bot_dsIsUrgent(order), ttn: ttn };
+  }
+  if (customs.length) problems.push('індивідуальний принт разом з іншими речами — подайте вручну');
   if (problems.length) return { action: 'manual', reason: problems.join('; '), excluded: excluded };
   // супутні речі йдуть після принтів; самі по собі (без кепок/графіту, які подаються окремо) — теж подаємо
   if (items.length || !excluded.length) items = items.concat(extras);
@@ -496,4 +524,25 @@ function bot_dsDupTwin(orders, p, mid) {
     found = o;
   });
   return found;
+}
+
+
+// ---------- файли дизайнера з гілки «Індивідуалки | Файли» (Юрій, 16.12) ----------
+
+/** Повідомлення з фото/файлом → опис для хабу (без самого файлу: хаб бере його з Telegram за file_id). Інше → null. */
+function bot_indFileInfo(msg) {
+  if (!msg) return null;
+  var from = msg.from || {};
+  var base = { chat: String(msg.chat && msg.chat.id || ''), thread: String(msg.message_thread_id || ''), msg_id: msg.message_id, date: msg.date,
+    from_id: String(from.id || ''), from_name: [from.first_name, from.last_name].filter(Boolean).join(' ') || from.username || '',
+    media_group_id: String(msg.media_group_id || ''), caption: String(msg.caption || '').slice(0, 300) };
+  if (msg.photo && msg.photo.length) {
+    var big = msg.photo.slice().sort(function (a, b) { return (b.width * b.height) - (a.width * a.height); })[0];
+    return Object.assign(base, { kind: 'photo', file_id: big.file_id, file_unique_id: big.file_unique_id, name: '', mime: 'image/jpeg', size: big.file_size || 0 });
+  }
+  var d = msg.document;
+  if (d && (/^image\//i.test(d.mime_type || '') || /\.(png|jpe?g|webp|tiff?|psd|pdf)$/i.test(d.file_name || ''))) {
+    return Object.assign(base, { kind: 'document', file_id: d.file_id, file_unique_id: d.file_unique_id, name: d.file_name || '', mime: d.mime_type || '', size: d.file_size || 0 });
+  }
+  return null;
 }
