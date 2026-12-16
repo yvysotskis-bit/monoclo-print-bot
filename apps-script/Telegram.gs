@@ -249,6 +249,7 @@ function bot_poll() {
       try { bot_dispatchTick(); } catch (e) { bot_log('ПОМИЛКА', 'автоподача', e.message); }
       try { bot_hubSalesTick(); } catch (e) { bot_log('ПОМИЛКА', 'продажі для хабу', e.message); }
       try { bot_indexPrintsDeltaTick(); } catch (e) { bot_log('ПОМИЛКА', 'нові файли бібліотеки', e.message); }
+      try { bot_dsFastLoop_(started); } catch (e) { bot_log('ПОМИЛКА', 'швидкий цикл подачі', e.message); }
     }
   } finally {
     bot_delProp(BOT_PROP.POLL_LOCK_TS);

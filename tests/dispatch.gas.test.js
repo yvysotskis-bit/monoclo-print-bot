@@ -330,3 +330,31 @@ test('Подача таблицею (rich message) у групу; Telegram не 
   const g2 = env.tg.sent.filter(s => String(s.chat_id) === String(GROUP) && s.method === 'sendPhoto');
   assert.ok(g2.some(s => /^3403\. Принт F1 TREE/.test(s.caption)));
 });
+
+test('Кеш Telegram file_id: повторна подача файлів без обробки й завантаження; швидкий цикл питає хаб, поки є робота', () => {
+  const env = setup();
+  env.props.HUB_URL = 'https://hub.test/'; env.props.HUB_KEY = 'k';
+  if (!env.ctx.Utilities.base64Encode) env.ctx.Utilities.base64Encode = (b) => Buffer.from(b).toString('base64');
+  const calls = [];
+  let pending = [{ ok: true, hot: true, submit: 1 }, { ok: true, hot: false }];
+  env.ctx.bot_hub = (method, path, body) => {
+    calls.push(path);
+    if (path === '/api/prepare') return { ok: true, unchanged: true };
+    if (path === '/api/pending') return pending.shift() || { ok: true, hot: false };
+    if (path === '/api/submit') return { ok: true, orders: [] };
+    return { ok: true };
+  };
+  const sends = [{ id: 'idTreeW_____________1', label: '1 · на чорну річ' }, { id: 'idLogo______________1', label: '1 · перед' }];
+  env.ctx.bot_dsSendFiles_(OWNER, '', sends);
+  assert.equal(calls.filter(p => p === '/api/prepare').length, 2, 'перший раз — обробка в хабі');
+  env.ctx.bot_dsSendFiles_(OWNER, '', sends);
+  env.ctx.bot_dsSendFile_(OWNER, '', 'idTreeW_____________1', '2 · на чорну річ');
+  assert.equal(calls.filter(p => p === '/api/prepare').length, 2, 'вдруге — з кешу');
+  const docs = env.tg.sent.filter(s => s.type === 'document' || s.method === 'sendDocument').map(s => s.document);
+  assert.deepEqual(docs, ['F1-TREE-w.png', 'F1-LOGO-PERED.png', 'tgfile:F1-TREE-w.png', 'tgfile:F1-LOGO-PERED.png', 'tgfile:F1-TREE-w.png']);
+
+  env.props.KEYCRM_KEY = 'test-key';
+  calls.length = 0;
+  env.ctx.bot_dsFastLoop_(Date.now());
+  assert.deepEqual(calls.filter(p => p === '/api/pending' || p === '/api/submit'), ['/api/pending', '/api/submit', '/api/pending'], 'гаряче → подача → холодно → вихід');
+});
