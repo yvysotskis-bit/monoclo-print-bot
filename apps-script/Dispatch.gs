@@ -313,6 +313,7 @@ function bot_dsFastLoop_(started) {
     if (r.submit) bot_dsSubmitFromHub_();
     if (r.prepare) bot_dsPrepareFromHub_();
     if (r.uploads) bot_hubUploadsTick_();
+    if (r.jobs) try { bot_hubFileJobsTick_(10000); } catch (e) { /* наступного разу */ }
     if (Date.now() - started > budget - 8000) return;
     Utilities.sleep(7000);
   }
@@ -375,6 +376,7 @@ function bot_dispatchTick() {
   try { bot_dsSubmitFromHub_(); } catch (e) { bot_log('ПОМИЛКА', 'подача з Принт-хабу', e.message); }
   try { bot_dsPrepareFromHub_(); } catch (e) { bot_log('ПОМИЛКА', 'підготовка з Принт-хабу', e.message); }
   try { bot_hubUploadsTick_(); } catch (e) { bot_log('ПОМИЛКА', 'файли з Принт-хабу', e.message); }
+  try { bot_hubFileJobsTick_(20000); } catch (e) { bot_log('ПОМИЛКА', 'перевірка файлів для Принт-хабу', e.message); }
   try { bot_dsCancelTick_(); } catch (e) { bot_log('ПОМИЛКА', 'скасовані після подачі', e.message); }
   if (bot_dsMode_() === 'вимкнено' || !bot_prop(BOT_DS_PROP_KEY)) return;
   if (Date.now() - Number(bot_prop(BOT_DS_PROP_LAST) || 0) < 5 * 60000) return;
