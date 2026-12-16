@@ -321,3 +321,13 @@ test('Індивідуальні: тип з артикулу, план «ind», 
   assert.equal(B.bot_indFileInfo({ message_id: 6, chat: { id: -1 }, text: 'привіт' }), null);
   assert.equal(B.bot_indFileInfo({ message_id: 6, chat: { id: -1 }, document: { file_id: 'a', file_unique_id: 'b', file_name: 'x.zip', mime_type: 'application/zip' } }), null);
 });
+
+test('Принт-хаб: файл не пройшов перевірку (непрозорий фон, мокап) → вручну з причиною', () => {
+  const rows = [{ print: 'F1 TREE', product: 'Футболка Monoclo Formula 1 Christmas Tree', check: 'ок', placement: 'позаду', notes: '', others: '',
+    ids: ['idTreeW_____________1'], blocked: 'файл не пройшов перевірку в хабі: tree-W.png (фон не прозорий)' }];
+  const idx = B.bot_dsMapIndex(rows);
+  const p = J(B.bot_dsPlan({ id: 1, products: [prod('Футболка Monoclo Formula 1 Christmas Tree - Чорний / L')], shipping: { tracking_code: '20451618182643' }, tags: [] }, idx));
+  assert.equal(p.action, 'manual');
+  assert.match(p.reason, /не пройшов перевірку.*tree-W\.png/);
+  assert.equal(B.bot_dsMapIndex([Object.assign({}, rows[0], { blocked: '' })])[B.bot_dsKey(rows[0].product)].blocked, undefined);
+});

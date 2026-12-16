@@ -172,6 +172,7 @@ function bot_dsMapIndex(rows) {
       var e = idx[k];
       if (!e) e = idx[k] = { print: bot_trim(r.print), placement: bot_trim(r.placement), notes: bot_trim(r.notes), ids: [], inks: {}, sides: {} };
       else if (!e.notes && r.notes) e.notes = bot_trim(r.notes);
+      if (r.blocked) e.blocked = bot_trim(r.blocked);                       // хаб: файл не пройшов перевірку, людина не підтвердила
       (r.ids || []).forEach(function (id) { if (id && e.ids.indexOf(id) < 0) e.ids.push(id); });
       Object.keys(r.inks || {}).forEach(function (id) { if (/^[WB]$/.test(r.inks[id])) e.inks[id] = r.inks[id]; });   // фарба з хаба важливіша за назву
       Object.keys(r.sides || {}).forEach(function (id) { if (r.sides[id] === 'front') e.sides[id] = 'front'; });      // сторона з хаба
@@ -410,6 +411,7 @@ function bot_dsPlan(order, mapIdx) {
     if (!it.size) { problems.push('«' + it.name + '»: невідомий розмір'); return; }
     if (!bot_dsWantInk(it.color)) { problems.push('«' + it.name + '»: колір «' + (it.color || '?') + '» — оберіть файл вручну'); return; }
     if (!entry.ids.length) { problems.push('«' + it.title + '»: у «Мапі» немає файлів'); return; }
+    if (entry.blocked) { problems.push('«' + it.title + '»: ' + entry.blocked); return; }   // поганий файл, Принт-хаб, 16.12
     for (var q = 0; q < it.qty; q++) items.push({ item: it, entry: entry });
   });
   if (customs.length && !problems.length && !items.length) {

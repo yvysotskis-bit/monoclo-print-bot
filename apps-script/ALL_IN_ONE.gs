@@ -4572,6 +4572,7 @@ function bot_dsMapIndex(rows) {
       var e = idx[k];
       if (!e) e = idx[k] = { print: bot_trim(r.print), placement: bot_trim(r.placement), notes: bot_trim(r.notes), ids: [], inks: {}, sides: {} };
       else if (!e.notes && r.notes) e.notes = bot_trim(r.notes);
+      if (r.blocked) e.blocked = bot_trim(r.blocked);                       // хаб: файл не пройшов перевірку, людина не підтвердила
       (r.ids || []).forEach(function (id) { if (id && e.ids.indexOf(id) < 0) e.ids.push(id); });
       Object.keys(r.inks || {}).forEach(function (id) { if (/^[WB]$/.test(r.inks[id])) e.inks[id] = r.inks[id]; });   // фарба з хаба важливіша за назву
       Object.keys(r.sides || {}).forEach(function (id) { if (r.sides[id] === 'front') e.sides[id] = 'front'; });      // сторона з хаба
@@ -4810,6 +4811,7 @@ function bot_dsPlan(order, mapIdx) {
     if (!it.size) { problems.push('«' + it.name + '»: невідомий розмір'); return; }
     if (!bot_dsWantInk(it.color)) { problems.push('«' + it.name + '»: колір «' + (it.color || '?') + '» — оберіть файл вручну'); return; }
     if (!entry.ids.length) { problems.push('«' + it.title + '»: у «Мапі» немає файлів'); return; }
+    if (entry.blocked) { problems.push('«' + it.title + '»: ' + entry.blocked); return; }   // поганий файл, Принт-хаб, 16.12
     for (var q = 0; q < it.qty; q++) items.push({ item: it, entry: entry });
   });
   if (customs.length && !problems.length && !items.length) {
@@ -5264,6 +5266,7 @@ function bot_dsFastLoop_(started) {
     if (r.submit) bot_dsSubmitFromHub_();
     if (r.prepare) bot_dsPrepareFromHub_();
     if (r.uploads) bot_hubUploadsTick_();
+    if (r.jobs) try { bot_hubFileJobsTick_(10000); } catch (e) { /* наступного разу */ }
     if (Date.now() - started > budget - 8000) return;
     Utilities.sleep(7000);
   }
@@ -5326,6 +5329,7 @@ function bot_dispatchTick() {
   try { bot_dsSubmitFromHub_(); } catch (e) { bot_log('ПОМИЛКА', 'подача з Принт-хабу', e.message); }
   try { bot_dsPrepareFromHub_(); } catch (e) { bot_log('ПОМИЛКА', 'підготовка з Принт-хабу', e.message); }
   try { bot_hubUploadsTick_(); } catch (e) { bot_log('ПОМИЛКА', 'файли з Принт-хабу', e.message); }
+  try { bot_hubFileJobsTick_(20000); } catch (e) { bot_log('ПОМИЛКА', 'перевірка файлів для Принт-хабу', e.message); }
   try { bot_dsCancelTick_(); } catch (e) { bot_log('ПОМИЛКА', 'скасовані після подачі', e.message); }
   if (bot_dsMode_() === 'вимкнено' || !bot_prop(BOT_DS_PROP_KEY)) return;
   if (Date.now() - Number(bot_prop(BOT_DS_PROP_LAST) || 0) < 5 * 60000) return;
@@ -5976,6 +5980,39 @@ function bot_indexPrintsDeltaTick() {
 function bot_menuIndexPrintsDelta() {
   try { bot_alert_('Готово', 'Нових або змінених файлів: ' + bot_indexPrintsDelta() + '. Вони вже в «' + BOT_PRINTS_SHEET + '»' + (bot_hubEnabled_() ? ' і в Принт-хабі.' : '.')); }
   catch (e) { bot_alert_('Не вийшло', e.message); }
+}
+
+
+// ======================= FileJobs.gs =======================
+/**
+ * FileJobs.gs — файли з Диска для Принт-хабу (Юрій 16.12, ідеї 1, 2, 5).
+ * Хаб перевіряє кожен файл принта (прозорий фон, рамка, мокап), робить другу фарбу (B з W) і порівнює файли з фото товару.
+ * Сам хаб до Диска не дістає, тож бот щохвилини бере кілька завдань і привозить байти файлу (base64).
+ */
+
+var BOT_FJ_MAX_MB = 30;               // base64 збільшує на третину, а UrlFetch приймає до 50 МБ
+
+/** Щохвилини з bot_dispatchTick і зі швидкого циклу. Повертає кількість привезених файлів. */
+function bot_hubFileJobsTick_(budgetMs) {
+  if (!bot_hubEnabled_()) return 0;
+  var r;
+  try { r = bot_hub('get', '/api/file-jobs?n=4'); } catch (e) { if (/HTTP 404/.test(e.message)) return 0; throw e; }   // старий хаб
+  var jobs = r.jobs || [], started = Date.now(), n = 0;
+  budgetMs = budgetMs || 90000;
+  for (var i = 0; i < jobs.length; i++) {
+    if (Date.now() - started > budgetMs) break;                                  // решту хаб віддасть знову за 10 хв
+    var j = jobs[i], body;
+    try {
+      var file = DriveApp.getFileById(j.drive_id);
+      var mb = file.getSize() / 1048576;
+      if (mb > BOT_FJ_MAX_MB) body = { error: 'файл завеликий для перевірки (' + mb.toFixed(1) + ' МБ)' };
+      else body = { data: Utilities.base64Encode(file.getBlob().getBytes()) };
+    } catch (e) {
+      body = { error: 'Диск: ' + e.message };
+    }
+    try { bot_hub('post', '/api/file-jobs/' + j.id, body); n++; } catch (e) { bot_log('УВАГА', 'файл для Принт-хабу', j.drive_id + ': ' + e.message); }
+  }
+  return n;
 }
 
 
