@@ -22,6 +22,7 @@ function setup() {
   env.ctx.bot_setSetting('OWNER_IDS', String(OWNER));
   env.ctx.bot_setSetting('GROUP_CHAT_ID', GROUP);
   env.ctx.bot_setSetting('ORDERS_THREAD_ID', ORD_T);
+  env.ctx.bot_setSetting('DISPATCH_RICH', 'ні');                       // старі тести — підписом; таблиця — окремим тестом
   env.setNow('2026-10-07T07:00:00Z');                                   // 10:00 за Києвом
   const map = env.ss.insertSheet('Мапа принтів');
   map.getRange(1, 1, 4, MAP_HEAD.length).setValues([MAP_HEAD,
@@ -303,4 +304,29 @@ test('Принт-хаб: «Підготувати» і заміна кольор
   env.ctx.bot_dispatchTick();
   const group = env.tg.sent.filter(s => String(s.chat_id) === String(GROUP));
   assert.ok(group.some(s => /Футболка сіра/.test(s.caption || '')));
+});
+
+test('Подача таблицею (rich message) у групу; Telegram не прийняв — звичайний підпис', () => {
+  const env = setup();
+  env.ctx.bot_setSetting('DISPATCH_RICH', 'так');
+  env.ctx.bot_dsSetMode_('робочий');
+  env.setNow('2026-10-07T08:00:00Z');
+  env.kc.orders.push(order(47050, [P('Футболка Monoclo Formula 1 Christmas Tree - Чорний / L'), P('Листівка Monoclo «З Новим роком» (Ялинка)')]));
+  assert.match(env.ctx.bot_dispatchRun(), /#47050: надіслано №3401, 3402/);
+  const group = env.tg.sent.filter(s => String(s.chat_id) === String(GROUP));
+  const rich = group.filter(s => s.method === 'sendRichMessage');
+  assert.equal(rich.length, 1);
+  assert.equal(Number(rich[0].message_thread_id), ORD_T);
+  assert.match(rich[0].rich_message.html, /<tg-collage>/);
+  assert.match(rich[0].rich_message.html, /<td><b>3401<\/b><\/td><td>F1 TREE<\/td><td>Футболка чорна<\/td><td><b>L<\/b><\/td>/);
+  assert.doesNotMatch(rich[0].rich_message.html, /ТЕСТ/);
+  assert.equal(group.filter(s => s.method === 'sendMediaGroup' && s.type === 'photo').length, 0, 'без окремого альбому фото');
+  assert.deepEqual(group.filter(s => s.method === 'sendDocument').map(s => s.document), ['F1-TREE-w.png']);
+  assert.equal(env.ctx.bot_readOrders().filter(o => o.ttn === '20451618187050').length, 2, 'рядки в таблиці як раніше');
+  // Telegram не прийняв таблицю → старий підпис з фото
+  env.state.richFail = true;
+  env.kc.orders.push(order(47051, [P('Футболка Monoclo Formula 1 Christmas Tree - Білий / S')]));
+  assert.match(env.ctx.bot_dispatchRun(), /#47051: надіслано №3403/);
+  const g2 = env.tg.sent.filter(s => String(s.chat_id) === String(GROUP) && s.method === 'sendPhoto');
+  assert.ok(g2.some(s => /^3403\. Принт F1 TREE/.test(s.caption)));
 });
