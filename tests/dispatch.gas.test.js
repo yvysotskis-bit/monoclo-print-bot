@@ -358,3 +358,62 @@ test('Кеш Telegram file_id: повторна подача файлів без
   env.ctx.bot_dsFastLoop_(Date.now());
   assert.deepEqual(calls.filter(p => p === '/api/pending' || p === '/api/submit'), ['/api/pending', '/api/submit', '/api/pending'], 'гаряче → подача → холодно → вихід');
 });
+
+test('Швидка подача хабом: пакет із тесту, копія номерів, запис подачі хабу в таблицю без дублів', () => {
+  const env = setup();
+  env.props.HUB_URL = 'https://hub.test/'; env.props.HUB_KEY = 'k';
+  if (!env.ctx.Utilities.base64Encode) env.ctx.Utilities.base64Encode = (b) => Buffer.from(b).toString('base64');
+  const calls = []; let prep = ['47050'], outbox = [];
+  env.ctx.bot_hub = (method, path, body) => {
+    calls.push({ method, path, body });
+    if (path === '/api/map') return { ok: true, rows: [] };
+    if (path === '/api/prepare-orders') return { ok: true, orders: prep, overrides: {} };
+    if (path === '/api/submit') return { ok: true, orders: [] };
+    if (path === '/api/retry') return { ok: true, orders: [] };
+    if (path === '/api/outbox') return { ok: true, rows: outbox };
+    if (path === '/api/prepare') return { ok: true, unchanged: true };
+    return { ok: true, saved: 1 };
+  };
+  const kc = env.state.keycrm;
+  env.state.keycrm = (method, path, body) => {
+    const m = method === 'get' && path.match(/^\/order\/(\d+)\?/);
+    if (m) { const o = env.kc.orders.find(x => x.id === Number(m[1])); return o ? JSON.parse(JSON.stringify(o)) : { __code: 404, message: 'not found' }; }
+    return kc(method, path, body);
+  };
+  env.ctx.bot_dsSetMode_('тест');
+  env.kc.orders.push(order(47050, [P('Футболка Monoclo Formula 1 Christmas Tree - Чорний / L')]));
+  env.ctx.bot_dispatchTick();
+  // копія номерів пішла в хаб
+  const mir = calls.filter(c => c.path === '/api/mirror').map(c => c.body);
+  assert.equal(mir[0].max_no, 3400);
+  assert.equal(String(mir[0].group_chat), String(GROUP));
+  assert.ok(mir[0].ttns.includes('20450000000001'));
+  // тестова підготовка → пакет із заглушками і file_id файлу (щойно надісланого власнику)
+  const rep = calls.filter(c => c.path === '/api/dispatches').map(c => c.body.rows[0]);
+  const pkg = rep[0].package;
+  assert.equal(rep[0].result, 'тест');
+  assert.equal(pkg.n, 1);
+  assert.match(pkg.caption, /^990000\. Принт F1 TREE/);
+  assert.match(pkg.caption_html, /<b>990000\. Принт F1 TREE<\/b>/);
+  assert.deepEqual(JSON.parse(JSON.stringify(pkg.files.map(f => [f.name, f.tg, f.label]))), [['F1-TREE-w.png', 'tgfile:F1-TREE-w.png', '990000 · на чорну річ']]);
+
+  // хаб подав у групу як №3401 → бот пише рядок, статус 44, журнал, «done»
+  const caption = pkg.caption.replace(/\b990000\b/g, '3401');
+  outbox = [{ id: 7, order_id: '47050', nos: '3401', first_no: 3401, n: 1, ttn: pkg.ttn, caption, files: [], files_ok: true, details: pkg.details,
+    msg: { message_id: 5000, date: Math.floor(Date.now() / 1000), chat: { id: GROUP, type: 'supergroup' }, message_thread_id: ORD_T, is_topic_message: true } }];
+  prep = []; calls.length = 0;
+  env.ctx.bot_dsOutboxTick_();
+  const rows = env.ctx.bot_readOrders();
+  assert.equal(rows.length, 2);
+  assert.equal(rows[1].no, 3401);
+  assert.equal(rows[1].msgId, '5000');
+  assert.deepEqual(env.kc.puts.map(p => p.body.status_id), [44]);
+  assert.ok(calls.some(c => c.path === '/api/outbox/7/done'));
+  const rep2 = calls.filter(c => c.path === '/api/dispatches').map(c => c.body.rows[0]);
+  assert.deepEqual(JSON.parse(JSON.stringify(rep2.map(r => [r.order_id, r.mode, r.result, r.nos]))), [['47050', 'робочий', 'надіслано', '3401']]);
+  assert.equal(calls.filter(c => c.path === '/api/mirror').pop().body.max_no, 3401, 'копія номерів одразу оновлена');
+  // хаб ще раз віддав той самий запис → дубля в таблиці немає
+  env.ctx.bot_dsOutboxTick_();
+  assert.equal(env.ctx.bot_readOrders().length, 2);
+  assert.equal(env.tg.sent.filter(s => String(s.chat_id) === String(GROUP)).length, 0, 'у групу бот нічого не слав — подав хаб');
+});

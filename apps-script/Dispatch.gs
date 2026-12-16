@@ -68,18 +68,20 @@ function bot_dsDone_() {
   return out;
 }
 
-function bot_dsLog_(orderId, mode, result, no, ttn, details, order) {
+function bot_dsLog_(orderId, mode, result, no, ttn, details, order, pkg) {
   var sh = bot_dsLogSheet_();
   sh.appendRow([bot_fmtDateTime(new Date()), String(orderId), mode, result, no || '', ttn ? "'" + ttn : '', String(details || '').slice(0, 1500)]);
-  if (order && result !== 'пропущено') bot_hubReportDispatch_(order, mode, result, no, ttn, details);
+  if (order && result !== 'пропущено') bot_hubReportDispatch_(order, mode, result, no, ttn, details, pkg);
 }
 
 /** Копія запису в Принт-хаб (черга «вручну» й історія подач). Хаб недоступний — подача не зупиняється. */
-function bot_hubReportDispatch_(order, mode, result, no, ttn, details) {
+function bot_hubReportDispatch_(order, mode, result, no, ttn, details, pkg) {
   if (!bot_hubEnabled_()) return;
   try {
-    bot_hub('post', '/api/dispatches', { rows: [{ order_id: String(order.id), mode: mode, result: result, nos: String(no || ''), ttn: ttn || '',
-      details: String(details || '').slice(0, 1500), items: bot_hubDispatchItems(order), at: new Date().toISOString() }] });
+    var row = { order_id: String(order.id), mode: mode, result: result, nos: String(no || ''), ttn: ttn || '',
+      details: String(details || '').slice(0, 1500), items: bot_hubDispatchItems(order), at: new Date().toISOString() };
+    if (pkg) row.package = pkg;                                   // для швидкої подачі хабом
+    bot_hub('post', '/api/dispatches', { rows: [row] });
   } catch (e) { bot_log('УВАГА', 'Принт-хаб: подачу #' + order.id + ' не записано', e.message); }
 }
 
@@ -304,6 +306,7 @@ function bot_dsFastLoop_(started) {
     var r;
     try { r = bot_hub('get', '/api/pending'); } catch (e) { return; }      // старий хаб без /api/pending — як раніше
     if (!r || !r.hot) return;
+    if (r.outbox) bot_dsOutboxTick_();
     if (r.submit) bot_dsSubmitFromHub_();
     if (r.prepare) bot_dsPrepareFromHub_();
     if (r.uploads) bot_hubUploadsTick_();
@@ -364,6 +367,8 @@ function bot_dsMode_() {
 
 /** Викликається з тригера щохвилини; сама працює раз на 5 хв. Подачі, замовлені кнопкою в хабі, — щохвилини й у будь-якому режимі. */
 function bot_dispatchTick() {
+  try { bot_dsOutboxTick_(); } catch (e) { bot_log('ПОМИЛКА', 'запис подач хабу в таблицю', e.message); }
+  try { bot_hubMirrorTick_(false); } catch (e) { if (!/HTTP 404/.test(e.message)) bot_log('УВАГА', 'копія номерів для хабу', e.message); }
   try { bot_dsSubmitFromHub_(); } catch (e) { bot_log('ПОМИЛКА', 'подача з Принт-хабу', e.message); }
   try { bot_dsPrepareFromHub_(); } catch (e) { bot_log('ПОМИЛКА', 'підготовка з Принт-хабу', e.message); }
   try { bot_hubUploadsTick_(); } catch (e) { bot_log('ПОМИЛКА', 'файли з Принт-хабу', e.message); }
@@ -481,7 +486,9 @@ function bot_dsPost_(order, plan, mode) {
   } else if (plan.excluded.length) {
     bot_send(chatId, 'ℹ️ Не подано автоматично: ' + bot_esc(plan.excluded.join(', ')));
   }
-  bot_dsLog_(order.id, mode, live ? 'надіслано' : 'тест', live ? nos : '', plan.ttn, details, order);
+  var pkg = null;
+  if (!live) { try { pkg = bot_dsFastPackage_(plan); } catch (e) { bot_log('УВАГА', 'пакет швидкої подачі #' + order.id, e.message); } }
+  bot_dsLog_(order.id, mode, live ? 'надіслано' : 'тест', live ? nos : '', plan.ttn, details, order, pkg);
   bot_log('ІНФО', 'автоподача #' + order.id, mode + ' · №' + nos + ' · файлів ' + sentFiles);
   return (live ? 'надіслано №' : 'тест №') + nos;
 }
@@ -534,4 +541,80 @@ function bot_menuDispatchNow() {
     bot_setProp(BOT_DS_PROP_LAST, Date.now());
     bot_alert_('Автоподача: ' + bot_dsMode_(), bot_dispatchRun());
   } catch (e) { bot_alert_('Не вийшло', e.message); }
+}
+
+// ---------- швидка подача хабом (Юрій, 16.12) ----------
+
+var BOT_DS_SENTINEL = 990000;                                       // номери-заглушки в пакеті; хаб ставить справжні
+
+/** Пакет для хабу: те саме, що щойно пішло тестом, але з номерами 990000+k і Telegram file_id файлів. */
+function bot_dsFastPackage_(plan) {
+  if (bot_dsRichOn_()) return null;
+  var S = BOT_DS_SENTINEL;
+  var blocks = plan.items.map(function (x, k) { return x.extra ? bot_dsExtraLines(S + k, x.item) : bot_dsItemLines(S + k, x.entry, x.item); });
+  var caption = bot_dsCaption(blocks, plan.ttn, plan.urgent);
+  var withNo = plan.items.map(function (x, k) { return { x: x, no: S + k }; });
+  var sends = bot_dsFileSends(withNo.filter(function (o) { return !o.x.extra; }).map(function (o) {
+    return { no: o.no, ink: bot_dsWantInk(o.x.item.color), files: o.x.files };
+  }));
+  var files = sends.map(function (f) {
+    var key = bot_dsTgKey_(f.id);
+    return { drive_id: f.id, name: f.name, tg: key ? bot_prop(key) : '', label: f.label, label_html: bot_dsFileLabelHtml(f.label) };
+  });
+  var details = withNo.map(function (o) { return o.no + ': ' + o.x.item.name + (o.x.extra ? ' (у посилку)' : ' → ' + o.x.files.map(function (f) { return f.name; }).join(', ')); }).join('\n') +
+    (plan.excluded.length ? '\nНе подано (вручну): ' + plan.excluded.join(', ') : '');
+  return { v: 1, n: plan.items.length, ttn: plan.ttn, urgent: !!plan.urgent, pictures: plan.items.map(function (x) { return x.item.picture; }),
+    caption: caption, caption_html: bot_dsCaptionHtml(caption), files: files, details: details };
+}
+
+/**
+ * Копія номерів для хабу: останній №, ТТН останніх рядків, власник, група й гілка.
+ * Шлемо, коли в «Замовленнях» змінилась кількість рядків, або раз на 3 хв (хаб вважає копію свіжою 5 хв).
+ */
+function bot_hubMirrorTick_(force) {
+  if (!bot_hubEnabled_() || !bot_prop(BOT_DS_PROP_KEY)) return;
+  var last = bot_ordersSheet().getLastRow();
+  var prev = bot_prop('HUB_MIRROR_STATE').split('|');
+  if (!force && prev[0] === String(last) && Date.now() - Number(prev[1] || 0) < 3 * 60000) return;
+  var orders = bot_readOrders();
+  var ttns = orders.slice(-800).map(function (o) { return o.ttn; }).filter(Boolean);
+  var r = bot_hub('post', '/api/mirror', { max_no: bot_dsNextNo(orders) - 1, ttns: ttns, owner_chat: String(bot_ownerIds()[0] || ''),
+    group_chat: String(bot_setting('GROUP_CHAT_ID') || ''), orders_thread: String(bot_setting('ORDERS_THREAD_ID') || ''), rich: bot_dsRichOn_() });
+  bot_setProp('HUB_MIRROR_STATE', last + '|' + Date.now());
+  return r;
+}
+
+/**
+ * Черга на запис: хаб уже подав у групу → бот пише рядки в «Замовлення» (той самий розбір, що й для повідомлень
+ * у групі, ключ — повідомлення Telegram, тож повтор дубля не дасть), ставить статус у KeyCRM, пише журнал.
+ * Якщо хаб не зміг надіслати файли — надсилає їх сам.
+ */
+function bot_dsOutboxTick_() {
+  if (!bot_hubEnabled_() || !bot_prop(BOT_DS_PROP_KEY)) return 0;
+  var rows;
+  try { rows = bot_hub('get', '/api/outbox').rows || []; } catch (e) { return 0; }   // старий хаб без черги
+  var n = 0;
+  rows.slice(0, 5).forEach(function (r) {
+    try {
+      var nos = String(r.nos).split(/,\s*/).map(Number);
+      var mid = String(r.msg && r.msg.message_id || '');
+      var clash = bot_readOrders().filter(function (o) { return nos.indexOf(Number(o.no)) >= 0 && String(o.msgId || '').split(/[#.]/)[0] !== mid; });
+      if (clash.length) bot_sendToOwners('⚠️ Хаб подав #' + bot_esc(r.order_id) + ' з №' + bot_esc(r.nos) + ', але такий № уже є в таблиці (рядок ' + clash[0]._row + '). Перевірте нумерацію в групі.');
+      bot_handleOrderMessage(r.msg, r.caption, false);
+      if (!r.files_ok && (r.files || []).length) {
+        bot_dsSendFiles_(r.msg.chat.id, r.msg.message_thread_id || bot_setting('ORDERS_THREAD_ID'), r.files.map(function (f) { return { id: f.drive_id, label: f.label }; }));
+      }
+      var order = bot_kc('get', '/order/' + encodeURIComponent(r.order_id) + '?include=products.offer,tags,shipping');
+      var done = Number(bot_setting('DISPATCH_DONE_STATUS_ID', '44')) || 44;
+      try { bot_kc('put', '/order/' + r.order_id, { status_id: done }); }
+      catch (e) { bot_sendToOwners('⚠️ #' + bot_esc(r.order_id) + ' подано хабом (№' + bot_esc(r.nos) + '), але статус у KeyCRM не змінився: ' + bot_esc(e.message)); }
+      bot_dsLog_(r.order_id, 'робочий', 'надіслано', r.nos, r.ttn, String(r.details || '') + '\n(подано хабом)', order);
+      bot_hub('post', '/api/outbox/' + r.id + '/done', {});
+      n++;
+    } catch (e) {
+      bot_log('ПОМИЛКА', 'запис подачі хабу #' + r.order_id, e.message);
+    }
+  });
+  if (n) { try { bot_hubMirrorTick_(true); } catch (e) { /* наступного разу */ } }
+  return n;
 }
