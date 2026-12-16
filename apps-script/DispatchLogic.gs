@@ -61,7 +61,9 @@ function bot_dsItemInfo(p) {
   if (/зіп|zip/.test(t)) { res.kind = 'unknown'; res.reason = 'зіп-худі'; return res; }
   if (/^футболк/.test(t)) res.type = 'Футболка';
   else if (/^худі/.test(t)) {
-    var all = (vtext + ' ' + sp.title).toLowerCase();
+    // «Матеріал» / «Утеплення» буває лише у властивостях позиції KeyCRM, а не в назві (47363, Юрій 16.12)
+    var ptext = Object.keys(props).filter(function (k) { return !/^(колір|color|розмір|size)$/.test(k); }).map(function (k) { return k + ' ' + props[k]; }).join(' / ');
+    var all = (vtext + ' ' + ptext + ' ' + sp.title).toLowerCase();
     if (/без\s+фліс|не\s*утепл|без\s+утепл/.test(all)) res.type = 'Худі не утеплене';
     else if (/фліс|утепл/.test(all)) res.type = 'Худі фліс';
     else if (variant.length >= 2) res.type = 'Худі фліс';   // у товару немає вибору «Матеріал» → фліс (як і в собівартості, 860 ₴)

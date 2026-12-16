@@ -29,6 +29,10 @@ test('Назва товару KeyCRM → назва Shopify, тип, колір,
   // властивості варіанта з KeyCRM, коли в назві немає « - »
   const v = B.bot_dsItemInfo(prod('Футболка Monoclo NAVI', { properties: [{ name: 'Variant', value: 'Білий / S' }] }));
   assert.equal(v.color, 'Білий'); assert.equal(v.size, 'S');
+  // «Матеріал» лише у властивостях позиції (47363, Юрій 16.12)
+  const m = B.bot_dsItemInfo(prod('Худі Monoclo BMW E34 Silver Timeless Performance', { properties: [{ name: 'Колір', value: 'Чорний' }, { name: 'Розмір', value: 'M' }, { name: 'Матеріал', value: 'Фліс (утеплений)' }] }));
+  assert.equal(m.kind, 'print'); assert.equal(m.type, 'Худі фліс'); assert.equal(m.color, 'Чорний'); assert.equal(m.size, 'M');
+  assert.equal(B.bot_dsItemInfo(prod('Худі Monoclo X', { offer: { properties: [{ name: 'Матеріал', value: '3х нитка (не утеплений)' }] } })).type, 'Худі не утеплене');
 });
 
 test('Кепки й графітові речі не подаються; аксесуари пропускаються; індивідуальні — вручну', () => {
