@@ -84,8 +84,14 @@ test('Робочий режим: група + рядки «Замовлення�
   assert.equal(Number(first.message_thread_id), ORD_T);
   assert.equal(first.caption, '3401. Принт F1 TREE\nФутболка біла\nM\nПринт позаду\n\n' +
     '3402. Принт f1 holidays + f1 logo pered\nХуді чорне з флісом\nXL\nПринт як на візуалі\n‼️ПОЛУТОН\n\n20451618187002\n❗️ТЕРМІНОВО');
-  assert.deepEqual(group.filter(s => s.method === 'sendDocument').map(s => s.document + ' · ' + s.caption),
+  assert.equal(first.caption_html, '<b>3401. Принт F1 TREE</b>\nФутболка біла\nM\nПринт позаду\n\n' +
+    '<b>3402. Принт f1 holidays + f1 logo pered</b>\nХуді чорне з флісом\nXL\nПринт як на візуалі\n<b>‼️ПОЛУТОН</b>\n\n<code>20451618187002</code>\n<b>❗️ТЕРМІНОВО</b>', 'розмітка: номер жирним, ТТН моноширинним');
+  // три файли — одним блоком документів, у кожного свій підпис
+  const docs = group.filter(s => s.method === 'sendMediaGroup' && s.type === 'document');
+  assert.deepEqual(docs.map(s => s.document + ' · ' + s.caption),
     ['F1-TREE-B.png · 3401 · на білу річ', 'F1-HOLIDAYS-W.png · 3402 · на чорну річ', 'F1-LOGO-PERED.png · 3402 · на чорну річ']);
+  assert.equal(docs[0].caption_html, '<b>3401</b> · на білу річ');
+  assert.equal(group.filter(s => s.method === 'sendDocument').length, 0);
 
   const rows = env.ctx.bot_readOrders().filter(o => o.no >= 3401);
   assert.deepEqual(JSON.parse(JSON.stringify(rows.map(r => [r.no, r.type, r.color, r.size, r.ttn, r.cost, r.status]))), [

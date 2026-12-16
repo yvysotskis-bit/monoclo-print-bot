@@ -111,6 +111,8 @@ function newEnv(opts) {
       let m = String(url).match(/api\.telegram\.org\/bot[^/]+\/(\w+)/);
       if (m) {
         const method = m[1]; tg.calls.push({ method, payload });
+        // підпис з HTML: у тестах порівнюємо те, що бачить людина (без тегів), розмітку — в caption_html
+        const htmlCaption = (x) => { if (x && x.parse_mode === 'HTML' && x.caption) { x.caption_html = x.caption; x.caption = String(x.caption).replace(/<[^>]+>/g, '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&amp;/g, '&'); } };
         if (tg.fail[method]) return respond({ ok: false, error_code: 400, description: tg.fail[method] });
         switch (method) {
           case 'sendMessage': { if (visibleLen(payload.text) > 4096 || !payload.text) return respond({ ok: false, error_code: 400, description: 'Bad Request: message is too long' }); const id = tg.nextId++; tg.sent.push(Object.assign({ message_id: id }, payload)); return respond({ ok: true, result: { message_id: id } }); }
@@ -119,8 +121,8 @@ function newEnv(opts) {
           case 'answerCallbackQuery': tg.answers.push(payload); return respond({ ok: true, result: true });
           case 'deleteMessage': tg.deletes.push(payload); return respond({ ok: true, result: true });
           case 'getFile': return respond({ ok: true, result: { file_path: 'docs/file' } });
-          case 'sendPhoto': case 'sendDocument': { const id = tg.nextId++; const msg = { message_id: id, date: Math.floor(Date.now() / 1000), chat: { id: Number(payload.chat_id), type: 'supergroup' }, message_thread_id: payload.message_thread_id ? Number(payload.message_thread_id) : undefined, caption: payload.caption }; tg.sent.push(Object.assign({ method, message_id: id }, payload, { document: payload.document ? payload.document.getName() : undefined })); return respond({ ok: true, result: msg }); }
-          case 'sendMediaGroup': { const res = payload.media.map(m => { const id = tg.nextId++; tg.sent.push(Object.assign({ method, message_id: id, chat_id: payload.chat_id, message_thread_id: payload.message_thread_id }, m)); return { message_id: id, date: Math.floor(Date.now() / 1000), chat: { id: Number(payload.chat_id), type: 'supergroup' }, message_thread_id: payload.message_thread_id, caption: m.caption }; }); return respond({ ok: true, result: res }); }
+          case 'sendPhoto': case 'sendDocument': { htmlCaption(payload); const id = tg.nextId++; const msg = { message_id: id, date: Math.floor(Date.now() / 1000), chat: { id: Number(payload.chat_id), type: 'supergroup' }, message_thread_id: payload.message_thread_id ? Number(payload.message_thread_id) : undefined, caption: payload.caption }; tg.sent.push(Object.assign({ method, message_id: id }, payload, { document: payload.document ? payload.document.getName() : undefined })); return respond({ ok: true, result: msg }); }
+          case 'sendMediaGroup': { const media = typeof payload.media === 'string' ? JSON.parse(payload.media) : payload.media; const res = media.map(m => { htmlCaption(m); if (/^attach:\/\//.test(m.media)) m = Object.assign({}, m, { document: payload[m.media.slice(9)].getName() }); const id = tg.nextId++; tg.sent.push(Object.assign({ method, message_id: id, chat_id: payload.chat_id, message_thread_id: payload.message_thread_id }, m)); return { message_id: id, date: Math.floor(Date.now() / 1000), chat: { id: Number(payload.chat_id), type: 'supergroup' }, message_thread_id: payload.message_thread_id, caption: m.caption }; }); return respond({ ok: true, result: res }); }
           case 'getMe': return respond({ ok: true, result: { id: 1, username: 'monoclo_test_bot' } });
           case 'getWebhookInfo': return respond({ ok: true, result: { url: '' } });
           case 'getUpdates': { const off = payload.offset || 0; const res = tg.pending.filter(u => u.update_id >= off); return respond({ ok: true, result: res }); }
