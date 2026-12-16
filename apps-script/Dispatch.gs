@@ -213,14 +213,18 @@ function bot_dsPreparedBlob_(fileId) {
   var blob = DriveApp.getFileById(fileId).getBlob();
   var name = blob.getName();
   if (!bot_hubEnabled_() || !/\.png$/i.test(name)) return blob;
-  try {
-    var r = bot_hub('post', '/api/prepare', { drive_id: fileId, name: name, png: Utilities.base64Encode(blob.getBytes()) });
-    if (r.unchanged) return blob;
-    return Utilities.newBlob(Utilities.base64Decode(r.png), 'image/png', name);
-  } catch (e) {
-    bot_log('УВАГА', 'автоподача: файл не оброблено, надіслано оригінал', name + ' · ' + e.message);
-    return blob;
+  var body = null, err = null;
+  for (var attempt = 0; attempt < 3; attempt++) {                 // хаб іноді не відповідає з першого разу (Юрій, 16.12: пункт 7)
+    if (attempt) Utilities.sleep(1500 * attempt);
+    try {
+      if (!body) body = { drive_id: fileId, name: name, png: Utilities.base64Encode(blob.getBytes()) };
+      var r = bot_hub('post', '/api/prepare', body);
+      if (r.unchanged) return blob;
+      return Utilities.newBlob(Utilities.base64Decode(r.png), 'image/png', name);
+    } catch (e) { err = e; if (/HTTP 422/.test(e.message)) break; }   // 422 = сам файл не обробляється, повтор не допоможе
   }
+  bot_log('УВАГА', 'автоподача: файл не оброблено, надіслано оригінал', name + ' · ' + err.message);
+  return blob;
 }
 
 function bot_dsTgMultipart_(method, payload) {
@@ -260,7 +264,7 @@ function bot_dsSendFiles_(chatId, thread, sends) {
 }
 
 /** Подача таблицею (rich message): налаштування DISPATCH_RICH («так» за замовчуванням, «ні» — звичайний підпис). */
-function bot_dsRichOn_() { return !/^(ні|no|0|вимк)/i.test(String(bot_setting('DISPATCH_RICH', 'так')).trim()); }
+function bot_dsRichOn_() { return !/^(ні|no|0|вимк)/i.test(String(bot_setting('DISPATCH_RICH', 'ні')).trim()); }
 
 /** Колаж фото + таблиця позицій + ТТН + список файлів. Telegram не прийняв — null (тоді йде звичайний підпис з фото). */
 function bot_dsSendRich_(chatId, thread, plan, live) {
@@ -313,6 +317,7 @@ function bot_dsMode_() {
 function bot_dispatchTick() {
   try { bot_dsSubmitFromHub_(); } catch (e) { bot_log('ПОМИЛКА', 'подача з Принт-хабу', e.message); }
   try { bot_dsPrepareFromHub_(); } catch (e) { bot_log('ПОМИЛКА', 'підготовка з Принт-хабу', e.message); }
+  try { bot_hubUploadsTick_(); } catch (e) { bot_log('ПОМИЛКА', 'файли з Принт-хабу', e.message); }
   if (bot_dsMode_() === 'вимкнено' || !bot_prop(BOT_DS_PROP_KEY)) return;
   if (Date.now() - Number(bot_prop(BOT_DS_PROP_LAST) || 0) < 5 * 60000) return;
   bot_setProp(BOT_DS_PROP_LAST, Date.now());
