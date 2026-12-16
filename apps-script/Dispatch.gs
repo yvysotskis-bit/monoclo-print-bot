@@ -211,7 +211,8 @@ function bot_dsSendVisual_(chatId, thread, pictures, caption) {
  */
 function bot_dsPreparedBlob_(fileId) {
   var blob = DriveApp.getFileById(fileId).getBlob();
-  var name = blob.getName();
+  var name = bot_dsSafeFileName(blob.getName());
+  if (name !== blob.getName()) blob.setName(name);               // лапки в назві ламають відправку в Telegram (HTTP 400)
   if (!bot_hubEnabled_() || !/\.png$/i.test(name)) return blob;
   var body = null, err = null;
   for (var attempt = 0; attempt < 3; attempt++) {                 // хаб іноді не відповідає з першого разу (Юрій, 16.12: пункт 7)
@@ -288,7 +289,7 @@ function bot_dsRichTest(orderId) {
   for (var i = 0; i < plan.items.length; i++) {
     var it = plan.items[i];
     if (it.extra) { it.files = []; continue; }
-    var pick = bot_dsPickFiles(bot_dsFiles_(it.entry.ids), it.item.color);
+    var pick = bot_dsPickFiles(bot_dsWithInks(bot_dsFiles_(it.entry.ids), it.entry.inks), it.item.color);
     if (pick.error) return 'не можна показати: ' + pick.error;
     it.files = pick.files;
   }
@@ -372,7 +373,7 @@ function bot_dsHandleOrder_(order, mapIdx, mode) {
     for (var i = 0; i < plan.items.length; i++) {
       var it = plan.items[i];
       if (it.extra) { it.files = []; continue; }
-      var pick = bot_dsPickFiles(bot_dsFiles_(it.entry.ids), it.item.color);
+      var pick = bot_dsPickFiles(bot_dsWithInks(bot_dsFiles_(it.entry.ids), it.entry.inks), it.item.color);
       if (pick.error) { plan = { action: 'manual', reason: '«' + it.item.name + '»: ' + pick.error }; break; }
       it.files = pick.files;
     }

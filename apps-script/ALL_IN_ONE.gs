@@ -4537,9 +4537,10 @@ function bot_dsMapIndex(rows) {
     titles.map(bot_trim).filter(Boolean).forEach(function (title) {
       var k = bot_dsKey(title);
       var e = idx[k];
-      if (!e) e = idx[k] = { print: bot_trim(r.print), placement: bot_trim(r.placement), notes: bot_trim(r.notes), ids: [] };
+      if (!e) e = idx[k] = { print: bot_trim(r.print), placement: bot_trim(r.placement), notes: bot_trim(r.notes), ids: [], inks: {} };
       else if (!e.notes && r.notes) e.notes = bot_trim(r.notes);
       (r.ids || []).forEach(function (id) { if (id && e.ids.indexOf(id) < 0) e.ids.push(id); });
+      Object.keys(r.inks || {}).forEach(function (id) { if (/^[WB]$/.test(r.inks[id])) e.inks[id] = r.inks[id]; });   // фарба з хаба важливіша за назву
     });
   });
   return idx;
@@ -4577,7 +4578,7 @@ function bot_dsWantInk(color) {
 function bot_dsPickFiles(files, color) {
   var want = bot_dsWantInk(color);
   if (!want) return { error: 'для кольору «' + (color || '?') + '» немає правила вибору файлу' };
-  var info = (files || []).map(function (f) { var i = bot_dsInk(f.name); return { id: f.id, name: f.name, ink: i.ink, base: i.base }; });
+  var info = (files || []).map(function (f) { var i = bot_dsInk(f.name); return { id: f.id, name: f.name, ink: f.ink || i.ink, base: i.base }; });
   var marked = {};
   info.forEach(function (f) { if (f.ink) marked[f.base + '|' + f.ink] = true; });
   info.forEach(function (f) {
@@ -4775,6 +4776,23 @@ function bot_dsInHours(spec, minutes) {
   if (!m) return true;
   var a = Number(m[1]) * 60 + Number(m[2]), b = Number(m[3]) * 60 + Number(m[4]);
   return a <= b ? (minutes >= a && minutes < b) : (minutes >= a || minutes < b);
+}
+
+/**
+ * Назва файлу для Telegram: без лапок і «Копія», бо назва з лапками ламає multipart (HTTP 400, 47463, 16.12).
+ * «Копія "MONOCLO-3148 - Life for Tuning - 39-2.png"» → «MONOCLO-3148 - Life for Tuning - 39-2.png».
+ */
+function bot_dsSafeFileName(name) {
+  var n = String(name || '').replace(/^\s*(Копія|Copy of)\s+/i, '').replace(/["«»“”„\\\/:*?<>|\r\n]+/g, '').replace(/\s+/g, ' ').trim();
+  if (!n || n === '.png') n = 'print.png';
+  if (!/\.[a-z0-9]{2,4}$/i.test(n)) n += '.png';
+  return n;
+}
+
+/** Файли з Диска + фарба, яку Юрій поставив у хабі (назва файлу може її не мати, 47463, 16.12). */
+function bot_dsWithInks(files, inks) {
+  inks = inks || {};
+  return (files || []).map(function (f) { return inks[f.id] ? { id: f.id, name: f.name, ink: inks[f.id] } : f; });
 }
 
 
@@ -4992,7 +5010,8 @@ function bot_dsSendVisual_(chatId, thread, pictures, caption) {
  */
 function bot_dsPreparedBlob_(fileId) {
   var blob = DriveApp.getFileById(fileId).getBlob();
-  var name = blob.getName();
+  var name = bot_dsSafeFileName(blob.getName());
+  if (name !== blob.getName()) blob.setName(name);               // лапки в назві ламають відправку в Telegram (HTTP 400)
   if (!bot_hubEnabled_() || !/\.png$/i.test(name)) return blob;
   var body = null, err = null;
   for (var attempt = 0; attempt < 3; attempt++) {                 // хаб іноді не відповідає з першого разу (Юрій, 16.12: пункт 7)
@@ -5069,7 +5088,7 @@ function bot_dsRichTest(orderId) {
   for (var i = 0; i < plan.items.length; i++) {
     var it = plan.items[i];
     if (it.extra) { it.files = []; continue; }
-    var pick = bot_dsPickFiles(bot_dsFiles_(it.entry.ids), it.item.color);
+    var pick = bot_dsPickFiles(bot_dsWithInks(bot_dsFiles_(it.entry.ids), it.entry.inks), it.item.color);
     if (pick.error) return 'не можна показати: ' + pick.error;
     it.files = pick.files;
   }
@@ -5153,7 +5172,7 @@ function bot_dsHandleOrder_(order, mapIdx, mode) {
     for (var i = 0; i < plan.items.length; i++) {
       var it = plan.items[i];
       if (it.extra) { it.files = []; continue; }
-      var pick = bot_dsPickFiles(bot_dsFiles_(it.entry.ids), it.item.color);
+      var pick = bot_dsPickFiles(bot_dsWithInks(bot_dsFiles_(it.entry.ids), it.entry.inks), it.item.color);
       if (pick.error) { plan = { action: 'manual', reason: '«' + it.item.name + '»: ' + pick.error }; break; }
       it.files = pick.files;
     }
