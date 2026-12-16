@@ -673,3 +673,19 @@ test('Формули «Підсумків» працюють і в таблиц�
     assert.equal(env.sheet('Підсумки').getRange('Z1').getValue(), '', 'пробна клітинка очищена');
   });
 });
+
+test('Дубль ручної подачі (Юрій, 16.12): та сама ТТН/принт/розмір іншим № → рядок жовтий, відповідь у групі', () => {
+  const env = fresh();
+  env.update(groupMsg(CAP)); env.poll();
+  const m2 = env.update(groupMsg(CAP.replace('1538.', '1539.'))); env.poll();
+  const rows = O(env);
+  assert.equal(rows.length, 2);
+  assert.match(rows[1].note, /можливий дубль №1538/);
+  const g = env.sentTo(GROUP).pop();
+  assert.match(g.text, /Схоже на дубль/); assert.match(g.text, /№1539 = №1538/);
+  assert.equal(g.reply_parameters.message_id, m2.message.message_id);
+  assert.equal(g.message_thread_id, ORD_T);
+  // інший розмір у тій самій посилці — не дубль
+  env.update(groupMsg(CAP.replace('1538.', '1540.').replace('\nL\n', '\nM\n'))); env.poll();
+  assert.ok(!/дубль/.test(O(env)[2].note || ''));
+});

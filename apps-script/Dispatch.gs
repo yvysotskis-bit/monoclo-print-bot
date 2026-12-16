@@ -14,6 +14,8 @@ var BOT_DS_COLS = ['Час', 'Замовлення KeyCRM', 'Режим', 'Ре�
 var BOT_DS_PROP_KEY = 'KEYCRM_KEY';
 var BOT_DS_PROP_LAST = 'DISPATCH_LAST_TS';
 var BOT_DS_PROP_STATUS = 'DISPATCH_READY_STATUS_ID';
+var BOT_DS_PROP_CANCEL = 'DISPATCH_CANCEL_STATUS_IDS';
+var BOT_DS_PROP_CANCEL_LAST = 'DISPATCH_CANCEL_LAST_TS';
 var BOT_DS_MAX_PER_RUN = 3;
 
 // ---------- KeyCRM ----------
@@ -340,7 +342,7 @@ function bot_dsRichTest(orderId) {
   for (var i = 0; i < plan.items.length; i++) {
     var it = plan.items[i];
     if (it.extra) { it.files = []; continue; }
-    var pick = bot_dsPickFiles(bot_dsWithInks(bot_dsFiles_(it.entry.ids), it.entry.inks), it.item.color);
+    var pick = bot_dsPickFiles(bot_dsWithInks(bot_dsFiles_(it.entry.ids), it.entry.inks, it.entry.sides), it.item.color);
     if (pick.error) return 'не можна показати: ' + pick.error;
     it.files = pick.files;
   }
@@ -372,6 +374,7 @@ function bot_dispatchTick() {
   try { bot_dsSubmitFromHub_(); } catch (e) { bot_log('ПОМИЛКА', 'подача з Принт-хабу', e.message); }
   try { bot_dsPrepareFromHub_(); } catch (e) { bot_log('ПОМИЛКА', 'підготовка з Принт-хабу', e.message); }
   try { bot_hubUploadsTick_(); } catch (e) { bot_log('ПОМИЛКА', 'файли з Принт-хабу', e.message); }
+  try { bot_dsCancelTick_(); } catch (e) { bot_log('ПОМИЛКА', 'скасовані після подачі', e.message); }
   if (bot_dsMode_() === 'вимкнено' || !bot_prop(BOT_DS_PROP_KEY)) return;
   if (Date.now() - Number(bot_prop(BOT_DS_PROP_LAST) || 0) < 5 * 60000) return;
   bot_setProp(BOT_DS_PROP_LAST, Date.now());
@@ -426,7 +429,7 @@ function bot_dsHandleOrder_(order, mapIdx, mode) {
     for (var i = 0; i < plan.items.length; i++) {
       var it = plan.items[i];
       if (it.extra) { it.files = []; continue; }
-      var pick = bot_dsPickFiles(bot_dsWithInks(bot_dsFiles_(it.entry.ids), it.entry.inks), it.item.color);
+      var pick = bot_dsPickFiles(bot_dsWithInks(bot_dsFiles_(it.entry.ids), it.entry.inks, it.entry.sides), it.item.color);
       if (pick.error) { plan = { action: 'manual', reason: '«' + it.item.name + '»: ' + pick.error }; break; }
       it.files = pick.files;
     }
@@ -617,4 +620,65 @@ function bot_dsOutboxTick_() {
   });
   if (n) { try { bot_hubMirrorTick_(true); } catch (e) { /* наступного разу */ } }
   return n;
+}
+
+
+// ---------- скасовані після подачі (Юрій, 16.12) ----------
+
+/** ID статусів скасування в KeyCRM (раз на добу). */
+function bot_dsCancelStatusIds_() {
+  var cached = String(bot_prop(BOT_DS_PROP_CANCEL) || '');
+  if (cached && Date.now() - Number(cached.split('|')[0]) < 864e5) {
+    var c = cached.split('|')[1] || '';
+    return c ? c.split(',').map(Number) : [];
+  }
+  var st = bot_kc('get', '/order/status?limit=50');
+  var ids = bot_dsCancelStatuses((st && st.data) || []);
+  bot_setProp(BOT_DS_PROP_CANCEL, Date.now() + '|' + ids.join(','));
+  return ids;
+}
+
+/** Дата рядка «Замовлень» у мс (дата — Date або «дд.мм.рррр»). */
+function bot_dsRowMs_(r) {
+  if (r.date && typeof r.date.getTime === 'function') return r.date.getTime();
+  var d = bot_parseDate(String(r.date || ''));
+  return d ? d.getTime() : 0;
+}
+
+/**
+ * Раз на 15 хв (робочий режим): замовлення, скасовані в KeyCRM після подачі за останні 3 дні →
+ * відповідь у групі «не друкувати», рядки в таблиці «Скасовано» з собівартістю 0 (як /cancel), запис у журнал і хаб.
+ */
+function bot_dsCancelTick_() {
+  if (bot_dsMode_() !== 'робочий' || !bot_prop(BOT_DS_PROP_KEY)) return;
+  if (String(bot_setting('DISPATCH_CANCEL', 'так')).toLowerCase() === 'ні') return;
+  if (Date.now() - Number(bot_prop(BOT_DS_PROP_CANCEL_LAST) || 0) < 15 * 60000) return;
+  bot_setProp(BOT_DS_PROP_CANCEL_LAST, Date.now());
+  var ids = bot_dsCancelStatusIds_();
+  if (!ids.length) return;
+  var orders = [];
+  ids.forEach(function (id) { orders = orders.concat(bot_dsFetchOrders_(id)); });
+  if (!orders.length) return;
+  bot_dsCancelPlan(bot_readOrders(), orders, Date.now(), 3, bot_dsRowMs_).forEach(bot_dsCancelGroup_);
+}
+
+function bot_dsCancelGroup_(g) {
+  var marked = [];
+  bot_withLock(function () {
+    var keep = {};
+    g.rows.forEach(function (r) { keep[r._row] = r.no; });
+    var rows = bot_readOrders().filter(function (o) { return keep[o._row] === o.no && o.status === 'В роботі' && o.paid !== 'Оплачено'; });
+    if (!rows.length) return;
+    bot_patchOrders(rows.map(function (o) {
+      return { row: o._row, fields: { status: 'Скасовано', cost: 0, note: (o.note ? o.note + '; ' : '') + 'Скасовано в KeyCRM #' + g.orderId + ' після подачі, було ' + bot_fmtNum(o.cost) + ' грн' } };
+    }));
+    marked = rows;
+  });
+  if (!marked.length) return;
+  var chatId = bot_setting('GROUP_CHAT_ID'), thread = bot_setting('ORDERS_THREAD_ID');
+  if (chatId && thread) bot_send(chatId, bot_dsCancelText(g), { thread: thread, replyTo: /^\d+$/.test(g.msg) ? g.msg : '' });
+  var nos = g.nos.join(', ');
+  bot_sendToOwners('❌ Замовлення KeyCRM <b>#' + g.orderId + '</b> скасували після подачі (№' + nos + '). Написав у групу «не друкувати»; у таблиці статус «Скасовано», собівартість 0.');
+  bot_dsLog_(g.orderId, 'робочий', 'скасовано', nos, g.ttn, 'скасовано в KeyCRM після подачі', g.order);
+  bot_log('ІНФО', 'скасовано після подачі #' + g.orderId, '№' + nos);
 }

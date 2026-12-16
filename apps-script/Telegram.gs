@@ -67,6 +67,7 @@ function bot_send(chatId, text, opts) {
   for (var i = 0; i < chunks.length; i++) {
     var p = { chat_id: chatId, text: chunks[i], parse_mode: 'HTML', disable_web_page_preview: true };
     if (opts.thread) p.message_thread_id = Number(opts.thread);
+    if (opts.replyTo && i === 0) p.reply_parameters = { message_id: Number(opts.replyTo), allow_sending_without_reply: true };
     if (opts.keyboard && i === chunks.length - 1) p.reply_markup = opts.keyboard;
     if (opts.silent) p.disable_notification = true;
     r = bot_tgRaw('sendMessage', p);

@@ -417,3 +417,33 @@ test('Швидка подача хабом: пакет із тесту, копі
   assert.equal(env.ctx.bot_readOrders().length, 2);
   assert.equal(env.tg.sent.filter(s => String(s.chat_id) === String(GROUP)).length, 0, 'у групу бот нічого не слав — подав хаб');
 });
+
+test('Скасовані після подачі (Юрій, 16.12): відповідь у групі «не друкувати», рядки «Скасовано» з собівартістю 0, один раз', () => {
+  const env = setup();
+  env.ctx.bot_dsSetMode_('робочий');
+  env.setNow('2026-10-07T08:00:00Z');
+  env.kc.orders.push(order(47002, [P('Футболка Monoclo Formula 1 Christmas Tree - Чорний / L')]));
+  env.ctx.bot_dispatchRun();
+  const row = env.ctx.bot_readOrders().find(o => o.no === 3401);
+  assert.equal(row.status, 'В роботі');
+  const state = env.state.keycrm;
+  env.state.keycrm = (method, path, body) => {
+    if (/^\/order\/status/.test(path)) return { data: [{ id: 44, name: 'Передано на друк' }, { id: 46, name: 'Готово до друку' }, { id: 19, name: 'Скасовано' }] };
+    return state(method, path, body);
+  };
+  env.kc.orders[0].status_id = 19;                                    // скасували в KeyCRM
+  env.setNow('2026-10-07T09:00:00Z');
+  env.ctx.bot_dsCancelTick_();
+  const r2 = env.ctx.bot_readOrders().find(o => o.no === 3401);
+  assert.equal(r2.status, 'Скасовано'); assert.equal(r2.cost, 0);
+  assert.match(r2.note, /Скасовано в KeyCRM #47002/);
+  const g = env.tg.sent.filter(s => String(s.chat_id) === String(GROUP) && /СКАСОВАНО/.test(s.text || ''));
+  assert.equal(g.length, 1);
+  assert.equal(g[0].reply_parameters.message_id, Number(row.msgId));
+  assert.ok(env.tg.sent.some(s => String(s.chat_id) === String(OWNER) && /скасували після подачі/.test(s.text || '')));
+  env.setNow('2026-10-07T09:30:00Z');
+  env.ctx.bot_dsCancelTick_();
+  assert.equal(env.tg.sent.filter(s => /СКАСОВАНО/.test(s.text || '')).length, 1, 'повтору немає');
+  // старе замовлення №3400 (без замовлення KeyCRM у скасованих) не чіпаємо
+  assert.equal(env.ctx.bot_readOrders().find(o => o.no === 3400).status, 'В роботі');
+});
