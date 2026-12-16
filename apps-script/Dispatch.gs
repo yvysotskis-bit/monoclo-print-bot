@@ -259,6 +259,20 @@ function bot_dsSendFiles_(chatId, thread, sends) {
   }
 }
 
+/** Подача таблицею (rich message): налаштування DISPATCH_RICH («так» за замовчуванням, «ні» — звичайний підпис). */
+function bot_dsRichOn_() { return !/^(ні|no|0|вимк)/i.test(String(bot_setting('DISPATCH_RICH', 'так')).trim()); }
+
+/** Колаж фото + таблиця позицій + ТТН + список файлів. Telegram не прийняв — null (тоді йде звичайний підпис з фото). */
+function bot_dsSendRich_(chatId, thread, plan, live) {
+  var html = bot_dsRichHtml(plan.items, plan.ttn, plan.urgent, live ? '' : '🧪 ТЕСТ (у групу не пішло)');
+  var payload = { chat_id: chatId, rich_message: { html: html } };
+  if (thread) payload.message_thread_id = Number(thread);
+  var r = bot_tgRaw('sendRichMessage', payload);
+  if (r.ok && r.result && r.result.message_id) return r.result;
+  bot_log('УВАГА', 'автоподача: таблицю не надіслано, йде звичайний підпис', r.description || '');
+  return null;
+}
+
 /**
  * ТЕСТ подачі таблицею (rich message) — лише власнику в особисті, у групу й таблицю нічого не пише.
  * Номери — «які були б наступні» (не резервуються). Запуск: функція bot_dsRichTest з номером замовлення.
@@ -392,7 +406,8 @@ function bot_dsPost_(order, plan, mode) {
     var blocks = plan.items.map(function (x, k) { x.no = no + k; return x.extra ? bot_dsExtraLines(x.no, x.item) : bot_dsItemLines(x.no, x.entry, x.item); });
     caption = bot_dsCaption(blocks, plan.ttn, plan.urgent);
     var shown = live ? caption : '🧪 ТЕСТ (у групу не пішло)\n\n' + caption;   // розмітку додає bot_dsSendVisual_
-    var sent = bot_dsSendVisual_(chatId, thread, plan.items.map(function (x) { return x.item.picture; }), shown);   // фото й листівок/стікерпаків (Юрій, 16.12)
+    var sent = bot_dsRichOn_() ? bot_dsSendRich_(chatId, thread, plan, live) : null;      // таблицею (Юрій, 16.12)
+    if (!sent) sent = bot_dsSendVisual_(chatId, thread, plan.items.map(function (x) { return x.item.picture; }), shown);   // фото й листівок/стікерпаків (Юрій, 16.12)
     if (live) bot_handleOrderMessage(sent, caption, false);        // той самий розбір, що й для повідомлень менеджера
   }, 60000);
   // однаковий файл — один раз, з усіма номерами; усі файли одним блоком документів (Юрій, 16.12)
