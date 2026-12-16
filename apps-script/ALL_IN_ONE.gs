@@ -1388,6 +1388,7 @@ function bot_poll() {
       try { bot_dispatchTick(); } catch (e) { bot_log('ПОМИЛКА', 'автоподача', e.message); }
       try { bot_hubSalesTick(); } catch (e) { bot_log('ПОМИЛКА', 'продажі для хабу', e.message); }
       try { bot_indexPrintsDeltaTick(); } catch (e) { bot_log('ПОМИЛКА', 'нові файли бібліотеки', e.message); }
+      try { bot_dsFastLoop_(started); } catch (e) { bot_log('ПОМИЛКА', 'швидкий цикл подачі', e.message); }
     }
   } finally {
     bot_delProp(BOT_PROP.POLL_LOCK_TS);
@@ -5032,34 +5033,82 @@ function bot_dsTgMultipart_(method, payload) {
   try { return JSON.parse(resp.getContentText()); } catch (e) { return { ok: false, description: 'HTTP ' + resp.getResponseCode() }; }
 }
 
+/**
+ * Кеш Telegram file_id оброблених файлів (Юрій, 16.12: пришвидшити подачу). Ключ містить час зміни файлу на Диску,
+ * тож файл, замінений «на місці» (той самий ID), обробляється й завантажується заново.
+ */
+function bot_dsTgKey_(fileId) {
+  var ts = 0;
+  try { ts = DriveApp.getFileById(fileId).getLastUpdated().getTime(); } catch (e) { return ''; }
+  return 'tgf_' + fileId + '_' + ts;
+}
+function bot_dsTgRemember_(key, msg) {
+  var doc = msg && msg.document;
+  if (key && doc && doc.file_id) { try { bot_setProp(key, doc.file_id); } catch (e) { bot_log('УВАГА', 'кеш файлів Telegram', e.message); } }
+}
+
 function bot_dsSendFile_(chatId, thread, fileId, caption) {
-  var blob = bot_dsPreparedBlob_(fileId);
-  var payload = { chat_id: String(chatId), caption: bot_dsFileLabelHtml(caption), parse_mode: 'HTML', document: blob };
+  var payload = { chat_id: String(chatId), caption: bot_dsFileLabelHtml(caption), parse_mode: 'HTML' };
   if (thread) payload.message_thread_id = String(thread);
+  var key = bot_dsTgKey_(fileId), cached = key ? bot_prop(key) : '';
+  if (cached) {                                                   // уже завантажений раніше — шлемо за file_id, без обробки
+    payload.document = cached;
+    if (bot_dsTgMultipart_('sendDocument', payload).ok) return;
+    bot_delProp(key);
+  }
+  var blob = bot_dsPreparedBlob_(fileId);
+  payload.document = blob;
   var body = bot_dsTgMultipart_('sendDocument', payload);
   if (!body.ok) throw new Error('Файл «' + blob.getName() + '» не надіслано: ' + body.description);
+  bot_dsTgRemember_(key, body.result);
 }
 
 /**
  * Файли принтів замовлення одним блоком документів (до 10 в альбомі), у кожного свій підпис (Юрій, 16.12).
  * Один файл — звичайним документом. Альбом не пройшов — надсилаємо по одному, щоб виробництво все одно отримало файли.
+ * Файли з кешу йдуть за file_id (без обробки й завантаження).
  */
 function bot_dsSendFiles_(chatId, thread, sends) {
   for (var i = 0; i < sends.length; i += 10) {
     var chunk = sends.slice(i, i + 10);
     if (chunk.length === 1) { bot_dsSendFile_(chatId, thread, chunk[0].id, chunk[0].label); continue; }
-    var payload = { chat_id: String(chatId) }, media = [];
+    var payload = { chat_id: String(chatId) }, media = [], keys = [];
     if (thread) payload.message_thread_id = String(thread);
     chunk.forEach(function (f, k) {
-      payload['f' + k] = bot_dsPreparedBlob_(f.id);
-      media.push({ type: 'document', media: 'attach://f' + k, caption: bot_dsFileLabelHtml(f.label), parse_mode: 'HTML' });
+      var key = bot_dsTgKey_(f.id), cached = key ? bot_prop(key) : '';
+      keys.push(cached ? '' : key);
+      if (!cached) payload['f' + k] = bot_dsPreparedBlob_(f.id);
+      media.push({ type: 'document', media: cached || 'attach://f' + k, caption: bot_dsFileLabelHtml(f.label), parse_mode: 'HTML' });
     });
     payload.media = JSON.stringify(media);
     var body = bot_dsTgMultipart_('sendMediaGroup', payload);
-    if (!body.ok) {
+    if (body.ok) {
+      (body.result || []).forEach(function (m, k) { bot_dsTgRemember_(keys[k], m); });
+    } else {
       bot_log('УВАГА', 'автоподача: альбом файлів не надіслано, шлю по одному', body.description);
       chunk.forEach(function (f) { bot_dsSendFile_(chatId, thread, f.id, f.label); });
     }
+  }
+}
+
+/**
+ * Швидкий цикл (Юрій, 16.12): поки в хабі є що подати/підготувати або щойно тиснули кнопки, бот до кінця хвилини
+ * кожні ~8 с питає хаб і одразу подає. Коли роботи немає — один короткий запит і вихід (ліміт часу тригерів).
+ */
+function bot_dsFastLoop_(started) {
+  if (!bot_hubEnabled_() || !bot_prop(BOT_DS_PROP_KEY)) return;
+  var p = bot_kyivParts(new Date());
+  if (!bot_dsInHours(bot_setting('DISPATCH_FAST_HOURS', '08:00-22:00'), p.h * 60 + p.mi)) return;
+  var budget = 47000;
+  while (Date.now() - started < budget) {
+    var r;
+    try { r = bot_hub('get', '/api/pending'); } catch (e) { return; }      // старий хаб без /api/pending — як раніше
+    if (!r || !r.hot) return;
+    if (r.submit) bot_dsSubmitFromHub_();
+    if (r.prepare) bot_dsPrepareFromHub_();
+    if (r.uploads) bot_hubUploadsTick_();
+    if (Date.now() - started > budget - 8000) return;
+    Utilities.sleep(7000);
   }
 }
 
