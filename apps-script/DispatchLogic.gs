@@ -304,13 +304,16 @@ function bot_dsRichHtml(items, ttn, urgent, title) {
   if (pics.length > 1) out.push('<tg-collage>' + pics.map(function (u) { return '<img src="' + e(u) + '">'; }).join('') + '</tg-collage>');
   else if (pics.length === 1) out.push('<figure><img src="' + e(pics[0]) + '"></figure>');
   var rows = items.map(function (x) {
-    if (x.extra) return '<tr><td><b>' + x.no + '</b></td><td colspan="4">' + e(x.item.label) + '</td><td>у посилку</td></tr>';
+    if (x.extra) return '<tr><td><b>' + x.no + '</b></td><td colspan="3">' + e(x.item.label) + '</td><td>у посилку</td></tr>';
     var notes = String(x.entry.notes || '').toUpperCase();
     var flags = (/ДВА/.test(notes) ? ' ‼️ДВА' : '') + (/ПОЛУТОН/.test(notes) ? ' ‼️ПОЛУТОН' : '');
     return '<tr><td><b>' + x.no + '</b></td><td>' + e(x.entry.print) + (flags ? '<b>' + e(flags) + '</b>' : '') + '</td><td>' + e(bot_itemLabel(x.item.type, x.item.color)) +
-      '</td><td><b>' + e(x.item.size) + '</b></td><td>' + e(bot_dsPlacementLine(x.entry.placement).replace(/^Принт /, '')) + '</td><td>' + e(x.item.comment || '') + '</td></tr>';
+      '</td><td><b>' + e(x.item.size) + '</b></td><td>' + e(bot_dsPlacementLine(x.entry.placement).replace(/^Принт /, '')) + '</td></tr>';
   });
-  out.push('<table bordered striped compact><tr><th>№</th><th>Принт</th><th>Річ</th><th>Розмір</th><th>Де</th><th>Коментар</th></tr>' + rows.join('') + '</table>');
+  out.push('<table bordered striped compact><tr><th>№</th><th>Принт</th><th>Річ</th><th>Розмір</th><th>Де</th></tr>' + rows.join('') + '</table>');
+  // колонки «Коментар» немає (Юрій 16.12): якщо коментар є, він іде рядком під таблицею
+  var notes = items.filter(function (x) { return x.item.comment; }).map(function (x) { return '<b>' + x.no + '</b>: ' + e(x.item.comment); });
+  if (notes.length) out.push('<blockquote>' + notes.map(function (n) { return '<p>' + n + '</p>'; }).join('') + '</blockquote>');
   out.push('<p>ТТН <code>' + e(ttn) + '</code>' + (urgent ? ' · <b>❗️ТЕРМІНОВО</b>' : '') + '</p>');
   var files = bot_dsFileSends(items.filter(function (x) { return !x.extra; }).map(function (x) { return { no: x.no, ink: bot_dsWantInk(x.item.color), files: x.files || [] }; }));
   if (files.length) out.push('<details><summary>Файли (' + files.length + ')</summary>' + files.map(function (f) { return '<p>' + bot_dsFileLabelHtml(f.label) + ' · ' + e(f.name || '') + '</p>'; }).join('') + '</details>');

@@ -230,7 +230,11 @@ test('тест таблицею (rich message): колаж, рядки, ТТН, 
   const h = B.bot_dsRichHtml(items, '20451618445362', true, 'Т');
   assert.match(h, /<tg-collage><img src="https:\/\/cdn\/a.jpg"><img src="https:\/\/cdn\/b.jpg"><\/tg-collage>/);
   assert.match(h, /<td><b>7<\/b><\/td><td>F1 &lt;TREE&gt;<b> ‼️ПОЛУТОН<\/b><\/td><td>Футболка чорна<\/td><td><b>M<\/b><\/td><td>позаду<\/td>/);
-  assert.match(h, /<td colspan="4">Листівка Ялинка<\/td><td>у посилку<\/td>/);
+  assert.match(h, /<td colspan="3">Листівка Ялинка<\/td><td>у посилку<\/td>/);
+  assert.doesNotMatch(h, /Коментар/);
+  assert.doesNotMatch(h, /blockquote/);
+  items[0].item.comment = 'без лого';
+  assert.match(B.bot_dsRichHtml(items, '1', false, ''), /<blockquote><p><b>7<\/b>: без лого<\/p><\/blockquote>/);
   assert.match(h, /ТТН <code>20451618445362<\/code> · <b>❗️ТЕРМІНОВО<\/b>/);
   assert.match(h, /<summary>Файли \(1\)<\/summary><p><b>7<\/b> · на чорну річ · tree-w.png<\/p>/);
 });
