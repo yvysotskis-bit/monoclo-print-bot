@@ -4777,6 +4777,17 @@ function bot_dsInHours(spec, minutes) {
   return a <= b ? (minutes >= a && minutes < b) : (minutes >= a || minutes < b);
 }
 
+/**
+ * Назва файлу для Telegram: без лапок і «Копія», бо назва з лапками ламає multipart (HTTP 400, 47463, 16.12).
+ * «Копія "MONOCLO-3148 - Life for Tuning - 39-2.png"» → «MONOCLO-3148 - Life for Tuning - 39-2.png».
+ */
+function bot_dsSafeFileName(name) {
+  var n = String(name || '').replace(/^\s*(Копія|Copy of)\s+/i, '').replace(/["«»“”„\\\/:*?<>|\r\n]+/g, '').replace(/\s+/g, ' ').trim();
+  if (!n || n === '.png') n = 'print.png';
+  if (!/\.[a-z0-9]{2,4}$/i.test(n)) n += '.png';
+  return n;
+}
+
 
 // ======================= Dispatch.gs =======================
 /**
@@ -4992,7 +5003,8 @@ function bot_dsSendVisual_(chatId, thread, pictures, caption) {
  */
 function bot_dsPreparedBlob_(fileId) {
   var blob = DriveApp.getFileById(fileId).getBlob();
-  var name = blob.getName();
+  var name = bot_dsSafeFileName(blob.getName());
+  if (name !== blob.getName()) blob.setName(name);               // лапки в назві ламають відправку в Telegram (HTTP 400)
   if (!bot_hubEnabled_() || !/\.png$/i.test(name)) return blob;
   var body = null, err = null;
   for (var attempt = 0; attempt < 3; attempt++) {                 // хаб іноді не відповідає з першого разу (Юрій, 16.12: пункт 7)

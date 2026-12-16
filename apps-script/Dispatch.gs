@@ -211,7 +211,8 @@ function bot_dsSendVisual_(chatId, thread, pictures, caption) {
  */
 function bot_dsPreparedBlob_(fileId) {
   var blob = DriveApp.getFileById(fileId).getBlob();
-  var name = blob.getName();
+  var name = bot_dsSafeFileName(blob.getName());
+  if (name !== blob.getName()) blob.setName(name);               // лапки в назві ламають відправку в Telegram (HTTP 400)
   if (!bot_hubEnabled_() || !/\.png$/i.test(name)) return blob;
   var body = null, err = null;
   for (var attempt = 0; attempt < 3; attempt++) {                 // хаб іноді не відповідає з першого разу (Юрій, 16.12: пункт 7)

@@ -242,3 +242,10 @@ test('тест таблицею (rich message): колаж, рядки, ТТН, 
   assert.match(h, /ТТН <code>20451618445362<\/code> · <b>❗️ТЕРМІНОВО<\/b>/);
   assert.match(h, /<summary>Файли \(1\)<\/summary><p><b>7<\/b> · на чорну річ · tree-w.png<\/p>/);
 });
+
+test('Назва файлу для Telegram без лапок і «Копія»', () => {
+  assert.equal(B.bot_dsSafeFileName('Копія "MONOCLO-3148 - Life for Tuning - 39-2.png"'), 'MONOCLO-3148 - Life for Tuning - 39-2.png');
+  assert.equal(B.bot_dsSafeFileName('audi-a6c4-2005(W).png'), 'audi-a6c4-2005(W).png');
+  assert.equal(B.bot_dsSafeFileName('"x"'), 'x.png');
+  assert.equal(B.bot_dsSafeFileName(''), 'print.png');
+});

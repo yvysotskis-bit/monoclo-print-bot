@@ -404,3 +404,14 @@ function bot_dsInHours(spec, minutes) {
   var a = Number(m[1]) * 60 + Number(m[2]), b = Number(m[3]) * 60 + Number(m[4]);
   return a <= b ? (minutes >= a && minutes < b) : (minutes >= a || minutes < b);
 }
+
+/**
+ * Назва файлу для Telegram: без лапок і «Копія», бо назва з лапками ламає multipart (HTTP 400, 47463, 16.12).
+ * «Копія "MONOCLO-3148 - Life for Tuning - 39-2.png"» → «MONOCLO-3148 - Life for Tuning - 39-2.png».
+ */
+function bot_dsSafeFileName(name) {
+  var n = String(name || '').replace(/^\s*(Копія|Copy of)\s+/i, '').replace(/["«»“”„\\\/:*?<>|\r\n]+/g, '').replace(/\s+/g, ' ').trim();
+  if (!n || n === '.png') n = 'print.png';
+  if (!/\.[a-z0-9]{2,4}$/i.test(n)) n += '.png';
+  return n;
+}

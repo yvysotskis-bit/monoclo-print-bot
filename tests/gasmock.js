@@ -156,7 +156,7 @@ function newEnv(opts) {
     },
     Session: noop(), Logger: { log() {} }, MimeType: { GOOGLE_SHEETS: 'sheet' },
     CacheService: { getScriptCache: () => ({ get: k => (state.cache || {})[k] || null, put: (k, v) => { state.cache = state.cache || {}; state.cache[k] = v; } }) },
-    DriveApp: { getFileById: (id) => ({ getName: () => { const n = (opts.driveNames || {})[id]; if (!n) throw new Error('Немає файлу ' + id); return n; }, getParents: () => ({ hasNext: () => false }), getBlob: () => ({ getName: () => (opts.driveNames || {})[id] || id, getDataAsString: () => { if (!(opts.driveFiles || {})[id]) throw new Error('Немає доступу до файлу ' + id); return opts.driveFiles[id]; } }) }), getRootFolder: () => folder, getFolderById: () => folder },
+    DriveApp: { getFileById: (id) => ({ getName: () => { const n = (opts.driveNames || {})[id]; if (!n) throw new Error('Немає файлу ' + id); return n; }, getParents: () => ({ hasNext: () => false }), getBlob: () => { const bb = { _n: (opts.driveNames || {})[id] || id, getName() { return bb._n; }, setName(n) { bb._n = n; return bb; }, getDataAsString: () => { if (!(opts.driveFiles || {})[id]) throw new Error('Немає доступу до файлу ' + id); return opts.driveFiles[id]; } }; return bb; } }), getRootFolder: () => folder, getFolderById: () => folder },
     ScriptApp: { getProjectTriggers: () => [], newTrigger: () => noop(), deleteTrigger() {} }
   };
   g.SpreadsheetApp.getUi = () => ({ alert() {}, prompt: () => noop(), createMenu: () => noop(), Button: {}, ButtonSet: {} });
