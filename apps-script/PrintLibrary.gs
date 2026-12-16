@@ -138,6 +138,9 @@ function bot_indexPrintsContinue() {
 }
 
 function bot_menuIndexPrints() {
+  // повне оновлення лише після підтвердження (Юрій, 16.12): зазвичай досить «лише нові файли»
+  var ui = SpreadsheetApp.getUi();
+  if (ui.alert('Повне оновлення бібліотеки', 'Бот пройде всю папку «Принти» заново (~8 000 файлів, близько 20 хвилин). Зазвичай досить «Оновити бібліотеку: лише нові файли». Продовжити повне оновлення?', ui.ButtonSet.YES_NO) !== ui.Button.YES) return;
   try {
     if (bot_prop(BOT_PRINTS_PROP_STATE)) bot_delProp(BOT_PRINTS_PROP_STATE);       // ручний запуск = з нуля
     var done = bot_indexPrintsStep();
