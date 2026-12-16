@@ -114,9 +114,30 @@ function bot_hubDispatchItems(order) {
   ((order && order.products) || []).forEach(function (p) {
     var it = bot_dsItemInfo(p);
     if (it.kind === 'skip') return;
-    out.push({ title: it.title, name: it.name, color: it.color, size: it.size, qty: it.qty, kind: it.kind });
+    var row = { title: it.title, name: it.name, color: it.color, size: it.size, qty: it.qty, kind: it.kind };
+    if (p && p._colorFrom) row.color_from = p._colorFrom;
+    out.push(row);
   });
   return out;
+}
+
+/**
+ * Заміна кольору з Принт-хабу («графітову як сіру»): [{name, color}] за повною назвою позиції.
+ * Колір записуємо властивістю color (вона важливіша за варіант у назві), старий — у _colorFrom для звіту в хаб.
+ * KeyCRM не змінюється: правимо лише копію замовлення в пам'яті.
+ */
+function bot_dsApplyOverrides(order, overrides) {
+  if (!order || !overrides || !overrides.length) return order;
+  (order.products || []).forEach(function (p) {
+    var name = bot_trim(p && p.name);
+    var ov = overrides.filter(function (o) { return o && bot_trim(o.name) === name && o.color; })[0];
+    if (!ov) return;
+    var before = bot_dsItemInfo(p).color;
+    if (before === ov.color) return;
+    p.properties = [].concat(p.properties || [], [{ name: 'color', value: ov.color }]);
+    p._colorFrom = before || '?';
+  });
+  return order;
 }
 
 /** KeyCRM віддає фото як «…/file-storage/remote?url=<посилання Shopify>» → беремо пряме посилання. */
@@ -249,6 +270,61 @@ function bot_dsExtraLines(no, item) {
 }
 
 /** Повний підпис: позиції підряд, спільна ТТН унизу, «❗️ТЕРМІНОВО» для пріоритетних. */
+/**
+ * Той самий підпис з розміткою Telegram (HTML), текст не змінюється (Юрій, 16.12):
+ * «N. Принт …» — жирним; ТТН — моноширинним (копіюється дотиком); ‼️ДВА / ‼️ПОЛУТОН / ❗️ТЕРМІНОВО — жирним;
+ * «Коментар: …» — цитатою. Таблиця «Замовлення» читає звичайний текст, тож для неї нічого не змінюється.
+ */
+function bot_dsCaptionHtml(plain) {
+  var lines = String(plain || '').split('\n');
+  var out = [], quote = [];
+  var flush = function () { if (quote.length) { out.push('<blockquote>' + quote.join('\n') + '</blockquote>'); quote = []; } };
+  lines.forEach(function (line) {
+    var e = bot_esc(line);
+    if (/^Коментар: /.test(line)) { quote.push(e); return; }
+    flush();
+    if (/^\d+\. /.test(line)) out.push('<b>' + e + '</b>');
+    else if (bot_isTtn(line.trim())) out.push('<code>' + e + '</code>');
+    else out.push(e.replace(/(‼️(?:ДВА|ПОЛУТОН)|❗️ТЕРМІНОВО)/g, '<b>$1</b>'));
+  });
+  flush();
+  // після цитати Telegram сам ставить відступ: зайвий порожній рядок прибираємо
+  return out.join('\n').replace(/<\/blockquote>\n/g, '</blockquote>');
+}
+
+/**
+ * Тест «таблиця замість тексту» (rich message, Bot API 10.1+): фото речей колажем, таблиця позицій, ТТН, файли під спойлером.
+ * items: [{no, item, entry?, extra?, files?}] як у плані подачі (з номерами).
+ */
+function bot_dsRichHtml(items, ttn, urgent, title) {
+  var e = bot_esc;
+  var pics = items.map(function (x) { return x.item.picture; }).filter(Boolean).slice(0, 10);
+  var out = [];
+  if (title) out.push('<p><b>' + e(title) + '</b></p>');
+  if (pics.length > 1) out.push('<tg-collage>' + pics.map(function (u) { return '<img src="' + e(u) + '">'; }).join('') + '</tg-collage>');
+  else if (pics.length === 1) out.push('<figure><img src="' + e(pics[0]) + '"></figure>');
+  var rows = items.map(function (x) {
+    if (x.extra) return '<tr><td><b>' + x.no + '</b></td><td colspan="4">' + e(x.item.label) + '</td><td>у посилку</td></tr>';
+    var notes = String(x.entry.notes || '').toUpperCase();
+    var flags = (/ДВА/.test(notes) ? ' ‼️ДВА' : '') + (/ПОЛУТОН/.test(notes) ? ' ‼️ПОЛУТОН' : '');
+    return '<tr><td><b>' + x.no + '</b></td><td>' + e(x.entry.print) + (flags ? '<b>' + e(flags) + '</b>' : '') + '</td><td>' + e(bot_itemLabel(x.item.type, x.item.color)) +
+      '</td><td><b>' + e(x.item.size) + '</b></td><td>' + e(bot_dsPlacementLine(x.entry.placement).replace(/^Принт /, '')) + '</td><td>' + e(x.item.comment || '') + '</td></tr>';
+  });
+  out.push('<table bordered striped compact><tr><th>№</th><th>Принт</th><th>Річ</th><th>Розмір</th><th>Де</th><th>Коментар</th></tr>' + rows.join('') + '</table>');
+  out.push('<p>ТТН <code>' + e(ttn) + '</code>' + (urgent ? ' · <b>❗️ТЕРМІНОВО</b>' : '') + '</p>');
+  var files = bot_dsFileSends(items.filter(function (x) { return !x.extra; }).map(function (x) { return { no: x.no, ink: bot_dsWantInk(x.item.color), files: x.files || [] }; }));
+  if (files.length) out.push('<details><summary>Файли (' + files.length + ')</summary>' + files.map(function (f) { return '<p>' + bot_dsFileLabelHtml(f.label) + ' · ' + e(f.name || '') + '</p>'; }).join('') + '</details>');
+  return out.join('\n');
+}
+
+/** Підпис файлу: «3436, 3437 · на чорну річ» → номери жирним. */
+function bot_dsFileLabelHtml(label) {
+  return String(label || '').split('; ').map(function (g) {
+    var i = g.indexOf(' · ');
+    return i < 0 ? bot_esc(g) : '<b>' + bot_esc(g.slice(0, i)) + '</b>' + bot_esc(g.slice(i));
+  }).join('; ');
+}
+
 function bot_dsCaption(blocks, ttn, urgent) {
   var parts = blocks.map(function (b) { return b.join('\n'); });
   var text = parts.join('\n\n') + '\n\n' + ttn;

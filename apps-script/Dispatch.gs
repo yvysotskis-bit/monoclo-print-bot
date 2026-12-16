@@ -90,11 +90,44 @@ function bot_hubRetryOrders_() {
   catch (e) { bot_log('УВАГА', 'Принт-хаб: список повторів недоступний', e.message); return []; }
 }
 
-/** Замовлення, для яких у хабі натиснули «Подати в групу». */
-function bot_hubSubmitOrders_() {
-  if (!bot_hubEnabled_()) return [];
-  try { return (bot_hub('get', '/api/submit').orders || []).map(String); }
-  catch (e) { bot_log('УВАГА', 'Принт-хаб: список подач недоступний', e.message); return []; }
+/** Замовлення, для яких у хабі натиснули «Подати в групу»: {orders:[id], overrides:{id:[{name,color}]}}. */
+function bot_hubSubmitOrders_() { return bot_hubOrderList_('/api/submit', 'подач'); }
+/** Замовлення, для яких у хабі натиснули «Підготувати» (сторінка «Замовлення»). */
+function bot_hubPrepareOrders_() { return bot_hubOrderList_('/api/prepare-orders', 'підготовки'); }
+function bot_hubOrderList_(path, what) {
+  var empty = { orders: [], overrides: {} };
+  if (!bot_hubEnabled_()) return empty;
+  try { var r = bot_hub('get', path); return { orders: (r.orders || []).map(String), overrides: r.overrides || {} }; }
+  catch (e) { bot_log('УВАГА', 'Принт-хаб: список ' + what + ' недоступний', e.message); return empty; }
+}
+
+/** Замовлення з KeyCRM з урахуванням заміни кольору з хабу. */
+function bot_dsHubOrder_(id, overrides) {
+  var order = bot_kc('get', '/order/' + encodeURIComponent(id) + '?include=products.offer,tags,shipping');
+  return bot_dsApplyOverrides(order, overrides && overrides[String(id)]);
+}
+
+/**
+ * «Підготувати» в хабі: бот бере замовлення з KeyCRM і готує його в тестовому режимі (вам в особисті + «Готові до подачі»).
+ * У групу нічого не йде. Будь-який результат повертаємо в хаб (і «пропущено» — щоб на сторінці замовлення було видно позиції).
+ */
+function bot_dsPrepareFromHub_() {
+  if (!bot_prop(BOT_DS_PROP_KEY)) return;
+  var req = bot_hubPrepareOrders_();
+  if (!req.orders.length) return;
+  var mapIdx = bot_dsReadMapIndex_();
+  req.orders.slice(0, BOT_DS_MAX_PER_RUN).forEach(function (id) {
+    var order = null;
+    try {
+      order = bot_dsHubOrder_(id, req.overrides);
+      var res = bot_dsHandleOrder_(order, mapIdx, 'тест');
+      if (res === 'пропущено') bot_hubReportDispatch_(order, 'тест', 'пропущено', '', bot_dsTtn(order), bot_dsPlan(order, mapIdx).reason || 'друкувати нічого');
+      bot_log('ІНФО', 'підготовка з Принт-хабу #' + id, res);
+    } catch (e) {
+      bot_log('ПОМИЛКА', 'підготовка з Принт-хабу #' + id, e.message);
+      bot_hubReportDispatch_(order || { id: id, products: [] }, 'тест', 'вручну', '', order ? bot_dsTtn(order) : '', 'не вдалося підготувати: ' + e.message);
+    }
+  });
 }
 
 /**
@@ -104,13 +137,13 @@ function bot_hubSubmitOrders_() {
  */
 function bot_dsSubmitFromHub_() {
   if (!bot_prop(BOT_DS_PROP_KEY)) return;
-  var ids = bot_hubSubmitOrders_();
-  if (!ids.length) return;
+  var req = bot_hubSubmitOrders_();
+  if (!req.orders.length) return;
   var mapIdx = bot_dsReadMapIndex_();
-  ids.slice(0, BOT_DS_MAX_PER_RUN).forEach(function (id) {
+  req.orders.slice(0, BOT_DS_MAX_PER_RUN).forEach(function (id) {
     var order = null;
     try {
-      order = bot_kc('get', '/order/' + encodeURIComponent(id) + '?include=products.offer,tags,shipping');
+      order = bot_dsHubOrder_(id, req.overrides);
       var res = bot_dsHandleOrder_(order, mapIdx, 'робочий');
       if (res === 'пропущено') bot_hubReportDispatch_(order, 'робочий', 'пропущено', '', bot_dsTtn(order), 'друкувати нічого');
       bot_log('ІНФО', 'подача з Принт-хабу #' + id, res);
@@ -159,16 +192,17 @@ function bot_dsSendVisual_(chatId, thread, pictures, caption) {
   var pics = pictures.filter(Boolean).slice(0, 10);              // фото на кожну річ, навіть однакові (Юрій, 16.12)
   var base = { chat_id: chatId };
   if (thread) base.message_thread_id = Number(thread);
+  var html = bot_dsCaptionHtml(caption);
   if (pics.length > 1) {
-    var media = pics.map(function (u, i) { var m = { type: 'photo', media: u }; if (i === 0) m.caption = caption; return m; });
+    var media = pics.map(function (u, i) { var m = { type: 'photo', media: u }; if (i === 0) { m.caption = html; m.parse_mode = 'HTML'; } return m; });
     var r = bot_tgRaw('sendMediaGroup', Object.assign({ media: media }, base));
     if (r.ok) return r.result[0];
   } else if (pics.length === 1) {
-    var r1 = bot_tgRaw('sendPhoto', Object.assign({ photo: pics[0], caption: caption }, base));
+    var r1 = bot_tgRaw('sendPhoto', Object.assign({ photo: pics[0], caption: html, parse_mode: 'HTML' }, base));
     if (r1.ok) return r1.result;
     bot_log('УВАГА', 'автоподача: фото не надіслано', r1.description);
   }
-  return bot_tg('sendMessage', Object.assign({ text: caption }, base));          // без фото — хоча б текст
+  return bot_tg('sendMessage', Object.assign({ text: html, parse_mode: 'HTML' }, base));          // без фото — хоча б текст
 }
 
 /**
@@ -189,14 +223,67 @@ function bot_dsPreparedBlob_(fileId) {
   }
 }
 
+function bot_dsTgMultipart_(method, payload) {
+  var resp = UrlFetchApp.fetch('https://api.telegram.org/bot' + bot_token() + '/' + method, { method: 'post', payload: payload, muteHttpExceptions: true });
+  try { return JSON.parse(resp.getContentText()); } catch (e) { return { ok: false, description: 'HTTP ' + resp.getResponseCode() }; }
+}
+
 function bot_dsSendFile_(chatId, thread, fileId, caption) {
   var blob = bot_dsPreparedBlob_(fileId);
-  var payload = { chat_id: String(chatId), caption: caption, document: blob };
+  var payload = { chat_id: String(chatId), caption: bot_dsFileLabelHtml(caption), parse_mode: 'HTML', document: blob };
   if (thread) payload.message_thread_id = String(thread);
-  var resp = UrlFetchApp.fetch('https://api.telegram.org/bot' + bot_token() + '/sendDocument', { method: 'post', payload: payload, muteHttpExceptions: true });
-  var body = {};
-  try { body = JSON.parse(resp.getContentText()); } catch (e) { body = { ok: false, description: 'HTTP ' + resp.getResponseCode() }; }
+  var body = bot_dsTgMultipart_('sendDocument', payload);
   if (!body.ok) throw new Error('Файл «' + blob.getName() + '» не надіслано: ' + body.description);
+}
+
+/**
+ * Файли принтів замовлення одним блоком документів (до 10 в альбомі), у кожного свій підпис (Юрій, 16.12).
+ * Один файл — звичайним документом. Альбом не пройшов — надсилаємо по одному, щоб виробництво все одно отримало файли.
+ */
+function bot_dsSendFiles_(chatId, thread, sends) {
+  for (var i = 0; i < sends.length; i += 10) {
+    var chunk = sends.slice(i, i + 10);
+    if (chunk.length === 1) { bot_dsSendFile_(chatId, thread, chunk[0].id, chunk[0].label); continue; }
+    var payload = { chat_id: String(chatId) }, media = [];
+    if (thread) payload.message_thread_id = String(thread);
+    chunk.forEach(function (f, k) {
+      payload['f' + k] = bot_dsPreparedBlob_(f.id);
+      media.push({ type: 'document', media: 'attach://f' + k, caption: bot_dsFileLabelHtml(f.label), parse_mode: 'HTML' });
+    });
+    payload.media = JSON.stringify(media);
+    var body = bot_dsTgMultipart_('sendMediaGroup', payload);
+    if (!body.ok) {
+      bot_log('УВАГА', 'автоподача: альбом файлів не надіслано, шлю по одному', body.description);
+      chunk.forEach(function (f) { bot_dsSendFile_(chatId, thread, f.id, f.label); });
+    }
+  }
+}
+
+/**
+ * ТЕСТ подачі таблицею (rich message) — лише власнику в особисті, у групу й таблицю нічого не пише.
+ * Номери — «які були б наступні» (не резервуються). Запуск: функція bot_dsRichTest з номером замовлення.
+ */
+function bot_dsRichTest(orderId) {
+  var order = bot_kc('get', '/order/' + encodeURIComponent(orderId) + '?include=products.offer,tags,shipping');
+  var plan = bot_dsPlan(order, bot_dsReadMapIndex_());
+  if (plan.action !== 'post') return 'не можна показати: ' + (plan.reason || plan.action);
+  for (var i = 0; i < plan.items.length; i++) {
+    var it = plan.items[i];
+    if (it.extra) { it.files = []; continue; }
+    var pick = bot_dsPickFiles(bot_dsFiles_(it.entry.ids), it.item.color);
+    if (pick.error) return 'не можна показати: ' + pick.error;
+    it.files = pick.files;
+  }
+  var no = bot_dsNextNo(bot_readOrders());
+  plan.items.forEach(function (x, k) { x.no = no + k; });
+  var chatId = bot_ownerIds()[0];
+  var html = bot_dsRichHtml(plan.items, plan.ttn, plan.urgent, '🧪 ТЕСТ таблицею · #' + order.id);
+  var r = bot_tgRaw('sendRichMessage', { chat_id: chatId, rich_message: { html: html } });
+  if (!r.ok) return 'Telegram не прийняв таблицю: ' + r.description;
+  bot_dsSendFiles_(chatId, '', bot_dsFileSends(plan.items.filter(function (x) { return !x.extra; }).map(function (x) {
+    return { no: x.no, ink: bot_dsWantInk(x.item.color), files: x.files };
+  })));
+  return 'надіслано тест таблицею';
 }
 
 // ---------- головний цикл ----------
@@ -211,6 +298,7 @@ function bot_dsMode_() {
 /** Викликається з тригера щохвилини; сама працює раз на 5 хв. Подачі, замовлені кнопкою в хабі, — щохвилини й у будь-якому режимі. */
 function bot_dispatchTick() {
   try { bot_dsSubmitFromHub_(); } catch (e) { bot_log('ПОМИЛКА', 'подача з Принт-хабу', e.message); }
+  try { bot_dsPrepareFromHub_(); } catch (e) { bot_log('ПОМИЛКА', 'підготовка з Принт-хабу', e.message); }
   if (bot_dsMode_() === 'вимкнено' || !bot_prop(BOT_DS_PROP_KEY)) return;
   if (Date.now() - Number(bot_prop(BOT_DS_PROP_LAST) || 0) < 5 * 60000) return;
   bot_setProp(BOT_DS_PROP_LAST, Date.now());
@@ -303,14 +391,16 @@ function bot_dsPost_(order, plan, mode) {
     var no = bot_dsNextNo(bot_readOrders());
     var blocks = plan.items.map(function (x, k) { x.no = no + k; return x.extra ? bot_dsExtraLines(x.no, x.item) : bot_dsItemLines(x.no, x.entry, x.item); });
     caption = bot_dsCaption(blocks, plan.ttn, plan.urgent);
-    var shown = live ? caption : '🧪 ТЕСТ (у групу не пішло)\n\n' + caption;
+    var shown = live ? caption : '🧪 ТЕСТ (у групу не пішло)\n\n' + caption;   // розмітку додає bot_dsSendVisual_
     var sent = bot_dsSendVisual_(chatId, thread, plan.items.map(function (x) { return x.item.picture; }), shown);   // фото й листівок/стікерпаків (Юрій, 16.12)
     if (live) bot_handleOrderMessage(sent, caption, false);        // той самий розбір, що й для повідомлень менеджера
   }, 60000);
-  var sentFiles = 0;                                               // однаковий файл — один раз, з усіма номерами (Юрій, 16.12)
-  bot_dsFileSends(plan.items.filter(function (x) { return !x.extra; }).map(function (x) {
+  // однаковий файл — один раз, з усіма номерами; усі файли одним блоком документів (Юрій, 16.12)
+  var sends = bot_dsFileSends(plan.items.filter(function (x) { return !x.extra; }).map(function (x) {
     return { no: x.no, ink: bot_dsWantInk(x.item.color), files: x.files };
-  })).forEach(function (f) { bot_dsSendFile_(chatId, thread, f.id, f.label); sentFiles++; });
+  }));
+  bot_dsSendFiles_(chatId, thread, sends);
+  var sentFiles = sends.length;
   var nos = plan.items.map(function (x) { return x.no; }).join(', ');
   var details = plan.items.map(function (x) { return x.no + ': ' + x.item.name + (x.extra ? ' (у посилку)' : ' → ' + x.files.map(function (f) { return f.name; }).join(', ')); }).join('\n') +
     (plan.excluded.length ? '\nНе подано (вручну): ' + plan.excluded.join(', ') : '');

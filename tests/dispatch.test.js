@@ -211,3 +211,26 @@ test('Файли: однаковий файл для кількох речей �
     'a-W.png · 1, 2 · на чорну річ', 'logo.png · 1, 2 · на чорну річ; 3 · на білу річ', 'b-B.png · 3 · на білу річ'
   ]);
 });
+
+test('підпис з розміткою: текст той самий, коментар цитатою', () => {
+  const plain = '3401. Принт X ‼️ДВА\nФутболка чорна\nM\nПринт позаду\nКоментар: <без> & лого\n\n20451618187002\n❗️ТЕРМІНОВО';
+  const html = B.bot_dsCaptionHtml(plain);
+  assert.equal(html, '<b>3401. Принт X ‼️ДВА</b>\nФутболка чорна\nM\nПринт позаду\n<blockquote>Коментар: &lt;без&gt; &amp; лого</blockquote>\n<code>20451618187002</code>\n<b>❗️ТЕРМІНОВО</b>');
+  assert.equal(B.bot_dsFileLabelHtml('1, 2 · на чорну річ; 3 · на білу річ'), '<b>1, 2</b> · на чорну річ; <b>3</b> · на білу річ');
+  const o = { products: [{ name: 'Футболка Monoclo X - Графітовий / M', properties: [] }, { name: 'Інше', properties: [] }] };
+  B.bot_dsApplyOverrides(o, [{ name: 'Футболка Monoclo X - Графітовий / M', color: 'Сірий' }]);
+  assert.equal(B.bot_dsItemInfo(o.products[0]).color, 'Сірий');
+  assert.equal(B.bot_dsItemInfo(o.products[0]).kind, 'print');
+  assert.equal(B.bot_hubDispatchItems(o)[0].color_from, 'Графітовий');
+});
+
+test('тест таблицею (rich message): колаж, рядки, ТТН, файли', () => {
+  const items = [{ no: 7, item: { type: 'Футболка', color: 'Чорний', size: 'M', picture: 'https://cdn/a.jpg' }, entry: { print: 'F1 <TREE>', placement: 'позаду', notes: 'ПОЛУТОН' }, files: [{ id: 'f1', name: 'tree-w.png' }] },
+    { no: 8, extra: true, item: { label: 'Листівка Ялинка', picture: 'https://cdn/b.jpg' } }];
+  const h = B.bot_dsRichHtml(items, '20451618445362', true, 'Т');
+  assert.match(h, /<tg-collage><img src="https:\/\/cdn\/a.jpg"><img src="https:\/\/cdn\/b.jpg"><\/tg-collage>/);
+  assert.match(h, /<td><b>7<\/b><\/td><td>F1 &lt;TREE&gt;<b> ‼️ПОЛУТОН<\/b><\/td><td>Футболка чорна<\/td><td><b>M<\/b><\/td><td>позаду<\/td>/);
+  assert.match(h, /<td colspan="4">Листівка Ялинка<\/td><td>у посилку<\/td>/);
+  assert.match(h, /ТТН <code>20451618445362<\/code> · <b>❗️ТЕРМІНОВО<\/b>/);
+  assert.match(h, /<summary>Файли \(1\)<\/summary><p><b>7<\/b> · на чорну річ · tree-w.png<\/p>/);
+});
