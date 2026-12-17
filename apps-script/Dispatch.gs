@@ -202,12 +202,45 @@ function bot_dsSendVisual_(chatId, thread, pictures, caption) {
     var media = pics.map(function (u, i) { var m = { type: 'photo', media: u }; if (i === 0) { m.caption = html; m.parse_mode = 'HTML'; } return m; });
     var r = bot_tgRaw('sendMediaGroup', Object.assign({ media: media }, base));
     if (r.ok) return r.result[0];
+    bot_log('УВАГА', 'автоподача: Telegram не взяв фото за посиланням, завантажую сам', r.description);
   } else if (pics.length === 1) {
     var r1 = bot_tgRaw('sendPhoto', Object.assign({ photo: pics[0], caption: html, parse_mode: 'HTML' }, base));
     if (r1.ok) return r1.result;
-    bot_log('УВАГА', 'автоподача: фото не надіслано', r1.description);
+    bot_log('УВАГА', 'автоподача: Telegram не взяв фото за посиланням, завантажую сам', r1.description);
+  }
+  // Telegram іноді не може сам скачати фото з CDN («failed to get HTTP URL content», 47513, 17.12) → качаємо ботом і шлемо файлом
+  if (pics.length) {
+    var up = bot_dsUploadVisual_(base, pics, html);
+    if (up) return up;
   }
   return bot_tg('sendMessage', Object.assign({ text: html, parse_mode: 'HTML' }, base));          // без фото — хоча б текст
+}
+
+/** Фото товарів, завантажені ботом (multipart). Повертає перше повідомлення або null. */
+function bot_dsUploadVisual_(base, pics, html) {
+  var blobs = [];
+  pics.forEach(function (u, i) {
+    try {
+      var resp = UrlFetchApp.fetch(u, { muteHttpExceptions: true, followRedirects: true });
+      if (resp.getResponseCode() < 300) blobs.push(resp.getBlob().setName('visual' + i + '.jpg'));
+    } catch (e) { /* це фото пропускаємо */ }
+  });
+  if (!blobs.length) { bot_log('УВАГА', 'автоподача: фото не надіслано', 'не вдалося скачати жодного фото'); return null; }
+  var payload = { chat_id: String(base.chat_id) };
+  if (base.message_thread_id) payload.message_thread_id = String(base.message_thread_id);
+  var r;
+  if (blobs.length === 1) {
+    payload.photo = blobs[0]; payload.caption = html; payload.parse_mode = 'HTML';
+    r = bot_dsTgMultipart_('sendPhoto', payload);
+    if (r.ok) return r.result;
+  } else {
+    var media = blobs.map(function (b, i) { payload['p' + i] = b; var m = { type: 'photo', media: 'attach://p' + i }; if (i === 0) { m.caption = html; m.parse_mode = 'HTML'; } return m; });
+    payload.media = JSON.stringify(media);
+    r = bot_dsTgMultipart_('sendMediaGroup', payload);
+    if (r.ok) return r.result[0];
+  }
+  bot_log('УВАГА', 'автоподача: фото не надіслано', r && r.description);
+  return null;
 }
 
 /**
