@@ -115,6 +115,9 @@ test('Рішення по замовленню: подати / пропусти�
   p = J(B.bot_dsPlan(order([prod('Кепка Washed Grey'), prod('Футболка Monoclo X - Графітовий / M')]), idx));
   assert.equal(p.action, 'skip');
 
+  p = J(B.bot_dsPlan(order([prod('Футболка Monoclo Formula 1 Christmas Tree - Чорний / L')], { tags: [{ name: 'З ЗАЛИШКІВ' }] }), idx));
+  assert.equal(p.action, 'skip', 'тег «З ЗАЛИШКІВ» = зі складу, не друкуємо'); assert.match(p.reason, /ЗАЛИШКІВ/);
+
   p = J(B.bot_dsPlan(order([prod('Футболка Monoclo Невідомий Принт - Чорний / M'), prod('Футболка Monoclo Formula 1 Christmas Tree - Чорний / L')]), idx));
   assert.equal(p.action, 'manual'); assert.match(p.reason, /немає в «Мапі принтів»/);
 
