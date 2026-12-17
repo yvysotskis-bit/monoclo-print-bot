@@ -4758,6 +4758,11 @@ function bot_dsIsUrgent(order) {
   return ((order && order.tags) || []).some(function (t) { return /пр[іи]ор[іи]тет|термінов/i.test(String(t && t.name || t)); });
 }
 
+/** Тег «З ЗАЛИШКІВ»: відправляють зі складу, на друк не подаємо (Юрій, 17.12). */
+function bot_dsIsFromStock(order) {
+  return ((order && order.tags) || []).some(function (t) { return /з\s*залишк/i.test(String(t && t.name || t)); });
+}
+
 function bot_dsTtn(order) { return bot_normTtn(order && order.shipping && order.shipping.tracking_code || ''); }
 
 /**
@@ -4794,6 +4799,7 @@ function bot_dsIndLines(no, item) {
 
 function bot_dsPlan(order, mapIdx) {
   var ttn = bot_dsTtn(order);
+  if (bot_dsIsFromStock(order)) return { action: 'skip', reason: 'тег «З ЗАЛИШКІВ» — відправка зі складу, не друкуємо', excluded: [] };
   var items = [], excluded = [], problems = [], extras = [], customs = [];
   ((order && order.products) || []).forEach(function (p) {
     var it = bot_dsItemInfo(p);
