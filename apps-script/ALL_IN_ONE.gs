@@ -5446,6 +5446,22 @@ function bot_dsHandleOrder_(order, mapIdx, mode) {
   return bot_dsPost_(order, plan, mode);
 }
 
+/**
+ * № для подачі в групу — у Принт-хабу (17.12: бот і хаб видали №3519–3521 двічі).
+ * Хаб бере більший із № за таблицею і своїх виданих. Хаб недоступний → № за таблицею, як раніше.
+ */
+function bot_dsReserveNo_(orderId, n, sheetNext) {
+  if (!bot_hubEnabled_()) return sheetNext;
+  try {
+    var r = bot_hub('post', '/api/reserve-no', { order_id: String(orderId), n: n, sheet_next: sheetNext });
+    var first = Number(r && r.first);
+    return first >= sheetNext ? first : sheetNext;
+  } catch (e) {
+    bot_log('УВАГА', 'Принт-хаб не видав № для #' + orderId + ', беру за таблицею', e.message);
+    return sheetNext;
+  }
+}
+
 function bot_dsPost_(order, plan, mode) {
   var live = mode === 'робочий';
   var chatId, thread;
@@ -5459,6 +5475,7 @@ function bot_dsPost_(order, plan, mode) {
   var caption = '';
   bot_withLock(function () {                                       // № і рядки в таблиці — під блокуванням; файли надсилаємо вже після
     var no = bot_dsNextNo(bot_readOrders());
+    if (live) no = bot_dsReserveNo_(order.id, plan.items.length, no);   // один лічильник з хабом (17.12)
     var blocks = plan.items.map(function (x, k) { x.no = no + k; return x.extra ? bot_dsExtraLines(x.no, x.item) : bot_dsItemLines(x.no, x.entry, x.item); });
     caption = bot_dsCaption(blocks, plan.ttn, plan.urgent);
     var shown = live ? caption : '🧪 ТЕСТ (у групу не пішло)\n\n' + caption;   // розмітку додає bot_dsSendVisual_
