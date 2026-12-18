@@ -522,3 +522,22 @@ test('Індивідуальні (Юрій, 16.12): файли з гілки д�
   assert.equal(doc.caption, '3401 · від дизайнера');
   assert.deepEqual(env.kc.puts.map(p => [p.path, p.body.status_id]), [['/order/47060', 44]]);
 });
+
+test('Без фото пост у групу не йде (Юрій 19.12): немає фото → вручну; фото не надіслалось → нічого в групі, № не зайнято', () => {
+  const env = setup();
+  env.ctx.bot_dsSetMode_('робочий');
+  env.setNow('2026-10-07T08:00:00Z');
+  const noPic = Object.assign(P('Футболка Monoclo Formula 1 Christmas Tree - Чорний / L'), { picture: null });
+  env.kc.orders.push(order(47031, [noPic]));
+  env.ctx.bot_dispatchRun();
+  assert.match(env.tg.sent.filter(s => String(s.chat_id) === String(OWNER)).map(s => s.text).join('\n'), /#47031<\/b> треба подати на друк вручну: немає фото товару/);
+  assert.equal(env.tg.sent.filter(s => String(s.chat_id) === String(GROUP)).length, 0);
+  // фото є, але Telegram його не бере, а скачати не вдається
+  env.tg.fail.sendPhoto = 'Bad Request: failed to get HTTP URL content';
+  env.kc.orders.push(order(47032, [P('Футболка Monoclo Formula 1 Christmas Tree - Чорний / L')]));
+  env.ctx.bot_dispatchRun();
+  const group = env.tg.sent.filter(s => String(s.chat_id) === String(GROUP));
+  assert.equal(group.length, 0, 'ні тексту, ні файлів у групі');
+  assert.equal(env.ctx.bot_readOrders().length, 1, 'рядка в «Замовленнях» немає (лише старий №3400)');
+  assert.equal(env.kc.puts.length, 0, 'статус у KeyCRM не змінено');
+});
