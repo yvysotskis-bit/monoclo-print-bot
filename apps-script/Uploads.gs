@@ -10,7 +10,7 @@
 
 var BOT_UPL_DEFAULT_FOLDER = '1oPofEu3EM5sGsxsHq0L0SzRbkHSDNMrD';   // «Принти / З чату замовлень (догружено 15.12)»
 var BOT_DELTA_PROP_SINCE = 'PRINTS_DELTA_SINCE';
-var BOT_DELTA_PROP_DAY = 'PRINTS_DELTA_DAY';
+var BOT_DELTA_PROP_DAY = 'PRINTS_DELTA_LAST_MS';   // час останнього проходу (мс)
 var BOT_DRIVE_FIELDS = 'id,title,mimeType,fileSize,modifiedDate,alternateLink,parents(id),imageMediaMetadata(width,height)';
 
 /** Шлях папки від «Принти» (як у бібліотеці): «Принти / Formula 1 / …». Порожньо — файл не в «Принтах». */
@@ -112,17 +112,21 @@ function bot_indexPrintsDelta() {
     var hubRows = rows.map(bot_hubRowFrom_);
     for (var i = 0; i < hubRows.length; i += BOT_HUB_CHUNK) bot_hub('post', '/api/library-add', { rows: hubRows.slice(i, i + BOT_HUB_CHUNK) });
   }
-  bot_setProp(BOT_DELTA_PROP_SINCE, startedAt.toISOString());
-  bot_log('ІНФО', 'бібліотека принтів: нові файли', rows.length + ' файлів з ' + Utilities.formatDate(since, 'Europe/Kyiv', 'dd.MM.yyyy HH:mm'));
+  bot_setProp(BOT_DELTA_PROP_SINCE, new Date(startedAt.getTime() - 5 * 60000).toISOString());   // 5 хв запасу: Диск індексує не миттєво
+  if (rows.length) bot_log('ІНФО', 'бібліотека принтів: нові файли', rows.length + ' файлів з ' + Utilities.formatDate(since, 'Europe/Kyiv', 'dd.MM.yyyy HH:mm'));
   return rows.length;
 }
 
-/** Раз на добу після 03:00 Києва (з bot_poll). */
+/**
+ * Кожні 15 хвилин (з bot_poll). Раніше — раз на добу о 03:00, і файли, які Юрій кидав на Диск увечері,
+ * доходили в хаб лише наступного ранку (NY-LEC16, H-44, 18.12). Пошук за датою зміни — один швидкий запит.
+ */
+var BOT_DELTA_EVERY_MS = 15 * 60000;
 function bot_indexPrintsDeltaTick() {
-  var p = bot_kyivParts(new Date());
-  var day = p.y + '-' + p.m + '-' + p.d;
-  if (p.h < 3 || bot_prop(BOT_DELTA_PROP_DAY) === day || bot_prop(BOT_PRINTS_PROP_STATE)) return;   // не під час повного оновлення
-  bot_setProp(BOT_DELTA_PROP_DAY, day);
+  var now = Date.now();
+  var last = Number(bot_prop(BOT_DELTA_PROP_DAY)) || 0;
+  if (now - last < BOT_DELTA_EVERY_MS || bot_prop(BOT_PRINTS_PROP_STATE)) return;   // не під час повного оновлення
+  bot_setProp(BOT_DELTA_PROP_DAY, String(now));
   try { bot_indexPrintsDelta(); } catch (e) { bot_log('УВАГА', 'бібліотека принтів: нові файли не оновлено', e.message); }
 }
 
