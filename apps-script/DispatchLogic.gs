@@ -543,6 +543,7 @@ function bot_dsDupTwin(orders, p, mid) {
     if (found || o.ttn !== p.ttn || o.status === 'Скасовано') return;
     if (String(o.msgId || '').split(/[#.]/)[0] === String(mid)) return;
     if (k(o.print) !== k(p.print) || String(o.type || '') !== String(p.type || '') || String(o.size || '') !== String(p.size || '')) return;
+    if (o.color && p.color && String(o.color) !== String(p.color)) return;   // чорна і графітова однакового розміру — не дубль (47611)
     found = o;
   });
   return found;
