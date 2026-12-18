@@ -4433,6 +4433,9 @@ var BOT_DS_CUSTOM_RE_ = /індивідуальн|^IND-|^noflis/i;
  * kind: 'print' (футболка/худі, подаємо), 'skip' (аксесуари, не друк), 'excluded' (кепки, графіт — вручну на інше виробництво),
  *       'custom' (індивідуальний принт — лише вручну), 'unknown' (не розпізнано — вручну).
  */
+/** Товари без принта: «Худі оверсайз Blank No Logo» (тег sys-no-print). */
+var BOT_DS_BLANK_RE_ = /\bblank\b|no\s*logo|без\s+принт/i;
+
 function bot_dsItemInfo(p) {
   var name = bot_trim(p && p.name), sku = bot_trim(p && p.sku);
   var sp = bot_dsSplitName(name);
@@ -4476,6 +4479,12 @@ function bot_dsItemInfo(p) {
   } else { res.kind = 'unknown'; res.reason = 'не футболка і не худі'; return res; }
 
   if (color === 'Графітовий') { res.kind = 'excluded'; res.reason = 'графітовий колір'; return res; }
+  if (BOT_DS_BLANK_RE_.test(sp.title)) {
+    // річ без принта (Юрій, 18.12: «подати як худі без принта») → «N. Принт не потрібен / Худі чорне … / S», без файлу
+    if (!res.color) res.color = 'Чорний';   // у Blank No Logo немає вибору кольору — лише чорні
+    res.kind = 'extra'; res.blank = true; res.label = 'Принт не потрібен';
+    return res;
+  }
   res.kind = 'print';
   return res;
 }
@@ -4682,6 +4691,7 @@ function bot_dsFileSends(items) {
 }
 
 function bot_dsExtraLines(no, item) {
+  if (item.blank) return [no + '. Принт не потрібен', bot_itemLabel(item.type, item.color), item.size, item.comment ? 'Коментар: ' + item.comment : ''].filter(Boolean);
   return [no + '. ' + item.label, item.comment ? 'Коментар: ' + item.comment : ''].filter(Boolean);
 }
 
@@ -4804,7 +4814,11 @@ function bot_dsPlan(order, mapIdx) {
   ((order && order.products) || []).forEach(function (p) {
     var it = bot_dsItemInfo(p);
     if (it.kind === 'skip') return;
-    if (it.kind === 'extra') { for (var e = 0; e < it.qty; e++) extras.push({ item: it, extra: true }); return; }
+    if (it.kind === 'extra') {
+      if (it.blank && !it.size) { problems.push('«' + it.name + '»: невідомий розмір'); return; }
+      for (var e = 0; e < it.qty; e++) extras.push({ item: it, extra: true });
+      return;
+    }
     if (it.kind === 'excluded') { excluded.push(it.name + ' (' + it.reason + ')'); return; }
     if (it.kind === 'custom') {
       if (!it.size || !it.color) { problems.push('індивідуальний принт «' + it.name + '»: невідомий ' + (it.size ? 'колір' : 'розмір')); return; }

@@ -118,6 +118,14 @@ test('Рішення по замовленню: подати / пропусти�
   p = J(B.bot_dsPlan(order([prod('Футболка Monoclo Formula 1 Christmas Tree - Чорний / L')], { tags: [{ name: 'З ЗАЛИШКІВ' }] }), idx));
   assert.equal(p.action, 'skip', 'тег «З ЗАЛИШКІВ» = зі складу, не друкуємо'); assert.match(p.reason, /ЗАЛИШКІВ/);
 
+  // худі без принта (Юрій, 18.12, 47564): «N. Принт не потрібен / Худі чорне без флісу / S», без файлів
+  p = J(B.bot_dsPlan(order([prod('Футболка Monoclo Formula 1 Christmas Tree - Чорний / L'), prod('Худі оверсайз Blank No Logo - S / Без флісу (не утеплений)')]), idx));
+  assert.equal(p.action, 'post'); assert.equal(p.items.length, 2);
+  const bl = p.items[1]; assert.equal(bl.extra, true); assert.equal(bl.item.blank, true); assert.equal(bl.item.color, 'Чорний');
+  assert.deepEqual(J(B.bot_dsExtraLines(3615, bl.item)), ['3615. Принт не потрібен', 'Худі чорне без флісу', 'S']);
+  p = J(B.bot_dsPlan(order([prod('Худі оверсайз Blank No Logo - Фліс (утеплений)')]), idx));
+  assert.equal(p.action, 'manual'); assert.match(p.reason, /невідомий розмір/);
+
   p = J(B.bot_dsPlan(order([prod('Футболка Monoclo Невідомий Принт - Чорний / M'), prod('Футболка Monoclo Formula 1 Christmas Tree - Чорний / L')]), idx));
   assert.equal(p.action, 'manual'); assert.match(p.reason, /немає в «Мапі принтів»/);
 
