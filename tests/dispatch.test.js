@@ -35,11 +35,14 @@ test('Назва товару KeyCRM → назва Shopify, тип, колір,
   assert.equal(B.bot_dsItemInfo(prod('Худі Monoclo X', { offer: { properties: [{ name: 'Матеріал', value: '3х нитка (не утеплений)' }] } })).type, 'Худі не утеплене');
 });
 
-test('Кепки й графітові речі не подаються; аксесуари пропускаються; індивідуальні — вручну', () => {
+test('Кепки не подаються, графітові — як сірі (18.12); аксесуари пропускаються; індивідуальні — вручну', () => {
   assert.equal(B.bot_dsItemInfo(prod('Кепка Red Bull Racing Washed Graphite')).kind, 'excluded');
   assert.equal(B.bot_dsItemInfo(prod('Кепка з вишивкою Monoclo F1')).kind, 'excluded');
-  assert.equal(B.bot_dsItemInfo(prod('Футболка Monoclo Formula 1 Happy Holidays Drivers - Графітовий / S')).kind, 'excluded');
-  assert.equal(B.bot_dsItemInfo(prod('Худі Monoclo F1 Happy Holidays - Графітовий / M / Фліс (утеплений)')).kind, 'excluded');
+  assert.equal(B.bot_dsItemInfo(prod('Футболка Monoclo Formula 1 Happy Holidays Drivers - Графітовий / S')).kind, 'print');
+  assert.equal(B.bot_dsItemInfo(prod('Худі Monoclo F1 Happy Holidays - Графітовий / M / Фліс (утеплений)')).kind, 'print');
+  assert.equal(B.bot_dsWantInk('Графітовий'), 'B');
+  const gf = [{ id: 'w', name: 'X - W.png' }, { id: 'b', name: 'X - B.png' }];
+  assert.deepEqual(J(B.bot_dsPickFiles(gf, 'Графітовий')).files.map(f => f.id), ['b']);
   assert.equal(B.bot_dsItemInfo(prod('Стікерпак Monoclo «Для водія» — Подарунок барабана')).kind, 'extra');
   assert.equal(B.bot_dsItemInfo(prod('Листівка Monoclo «З Новим роком» (Ялинка)')).kind, 'extra');
   assert.equal(B.bot_dsItemInfo(prod('Подарункова коробка Monoclo')).kind, 'skip');
@@ -112,8 +115,14 @@ test('Рішення по замовленню: подати / пропусти�
   p = J(B.bot_dsPlan(order([prod('Футболка Monoclo Formula 1 Christmas Tree - Чорний / L', { quantity: 2 })], { tags: [{ name: '😈 ПРІОРІТЕТ 😈' }] }), idx));
   assert.equal(p.items.length, 2); assert.equal(p.urgent, true);
 
-  p = J(B.bot_dsPlan(order([prod('Кепка Washed Grey'), prod('Футболка Monoclo X - Графітовий / M')]), idx));
+  p = J(B.bot_dsPlan(order([prod('Кепка Washed Grey')]), idx));
   assert.equal(p.action, 'skip');
+
+  // 47611: чорна + графітова футболка → обидві в подачі, графітова з файлом B
+  p = J(B.bot_dsPlan(order([prod('Футболка Monoclo Formula 1 Christmas Tree - Чорний / XL'), prod('Футболка Monoclo Formula 1 Christmas Tree - Графітовий / XL')]), idx));
+  assert.equal(p.action, 'post'); assert.equal(p.items.length, 2); assert.deepEqual(p.excluded, []);
+  assert.equal(p.items[1].item.color, 'Графітовий');
+  assert.deepEqual(B.bot_dsItemLines(3656, p.items[1].entry, p.items[1].item).slice(0, 3).join(' / ').match(/графітова/) !== null, true);
 
   p = J(B.bot_dsPlan(order([prod('Футболка Monoclo Formula 1 Christmas Tree - Чорний / L')], { tags: [{ name: 'З ЗАЛИШКІВ' }] }), idx));
   assert.equal(p.action, 'skip', 'тег «З ЗАЛИШКІВ» = зі складу, не друкуємо'); assert.match(p.reason, /ЗАЛИШКІВ/);

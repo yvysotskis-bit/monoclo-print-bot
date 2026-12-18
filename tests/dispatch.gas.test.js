@@ -292,12 +292,12 @@ test('Принт-хаб: «Підготувати» і заміна кольор
   assert.equal(rep[0].items[0].color, 'Сірий');
   assert.equal(rep[0].items[0].color_from, 'Графітовий');
   assert.ok(env.kc.orders[0].products[0].properties === undefined || !env.kc.orders[0].products[0].properties.some(p => p.name === 'color'), 'KeyCRM-копія не змінена');
-  // без заміни графітова → «пропущено» теж іде в хаб з позиціями
+  // без заміни графітова теж подається — як сіра, файл B (Юрій, 18.12)
   prep = ['47041']; calls.length = 0;
   env.kc.orders.push(order(47041, [P('Футболка Monoclo Formula 1 Christmas Tree - Графітовий / L')]));
   env.ctx.bot_dispatchTick();
   const r2 = calls.filter(c => c.path === '/api/dispatches').map(c => c.body.rows[0]);
-  assert.deepEqual(r2.map(r => [r.order_id, r.result]), [['47041', 'пропущено']]);
+  assert.deepEqual(r2.map(r => [r.order_id, r.result]), [['47041', 'тест']]);
   assert.equal(r2[0].items[0].color, 'Графітовий');
   // «Подати в групу» з тією ж заміною
   prep = []; submit = ['47040'];
