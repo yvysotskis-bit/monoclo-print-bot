@@ -317,6 +317,7 @@ test('Дубль ручної подачі: та сама ТТН, принт, т
   assert.equal(B.bot_dsDupTwin(orders, p, '950').no, 3493);
   assert.equal(B.bot_dsDupTwin(orders, p, '900'), null, 'те саме повідомлення');
   assert.equal(B.bot_dsDupTwin(orders, { ...p, size: 'M' }, '950'), null, 'інший розмір — ще одна річ у посилці');
+  assert.equal(B.bot_dsDupTwin([{ ...orders[0], color: 'Чорний' }], { ...p, color: 'Графітовий' }, '950'), null, 'інший колір — ще одна річ (47611)');
   assert.equal(B.bot_dsDupTwin([{ ...orders[0], status: 'Скасовано' }], p, '950'), null);
   assert.equal(B.bot_dsDupTwin(orders, { ...p, ttn: '' }, '950'), null);
 });
