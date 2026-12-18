@@ -50,21 +50,22 @@ test('файли з хаба: PNG → папка «З чату замовлен�
   assert.equal(sh.getLastRow(), 3);
 });
 
-test('нові файли за добу: лише з «Принтів», раз на день після 03:00, у таблицю і в хаб', () => {
+test('нові файли: лише з «Принтів», кожні 15 хв, у таблицю і в хаб', () => {
   const { env } = setup();
   const sent = [];
   env.ctx.bot_hub = (method, path, body) => { sent.push({ path, body }); return { ok: true }; };
-  env.setNow('2026-12-16T00:30:00Z');                                  // 02:30 Києва — ще рано
-  env.ctx.bot_indexPrintsDeltaTick();
-  assert.equal(sent.length, 0);
-  env.setNow('2026-12-16T01:30:00Z');                                  // 03:30
+  env.setNow('2026-12-16T20:30:00Z');                                  // 22:30 Києва — увечері теж
   env.ctx.bot_indexPrintsDeltaTick();
   assert.equal(sent.length, 1);
   assert.equal(sent[0].path, '/api/library-add');
   assert.deepEqual(JSON.parse(JSON.stringify(sent[0].body.rows.map((r) => r.id))), ['linked1'], 'файл поза «Принтами» пропущено');
   assert.ok(env.props.PRINTS_DELTA_SINCE);
+  env.setNow('2026-12-16T20:40:00Z');
   env.ctx.bot_indexPrintsDeltaTick();
-  assert.equal(sent.length, 1, 'вдруге за день не запускаємо');
+  assert.equal(sent.length, 1, 'через 10 хв ще не запускаємо');
+  env.setNow('2026-12-16T20:46:00Z');
+  env.ctx.bot_indexPrintsDeltaTick();
+  assert.equal(sent.length, 2, 'через 16 хв — знову');
 });
 
 test('обробка файлу перед подачею: повтор після збою хаба, 422 — без повторів', () => {
