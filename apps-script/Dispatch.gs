@@ -213,7 +213,15 @@ function bot_dsSendVisual_(chatId, thread, pictures, caption) {
     var up = bot_dsUploadVisual_(base, pics, html);
     if (up) return up;
   }
-  return bot_tg('sendMessage', Object.assign({ text: html, parse_mode: 'HTML' }, base));          // без фото — хоча б текст
+  // Юрій 19.12 (ідея 4): без візуалу пост у виробництво не йде — замовлення лишається «вручну»
+  throw new Error(pics.length ? 'фото товару не надіслалось — без візуалу не подаю' : 'немає фото товару — без візуалу не подаю');
+}
+
+/** Звільнити № у хабі, якщо подача зірвалась після займу (нічого не видано після нього). */
+function bot_dsReleaseNo_(orderId, first) {
+  if (!bot_hubEnabled_()) return;
+  try { bot_hub('post', '/api/reserve-no/release', { order_id: String(orderId), first: first }); }
+  catch (e) { bot_log('УВАГА', 'Принт-хаб: № ' + first + ' не звільнено', e.message); }
 }
 
 /** Фото товарів, завантажені ботом (multipart). Повертає перше повідомлення або null. */
@@ -475,6 +483,9 @@ function bot_dsHandleOrder_(order, mapIdx, mode) {
       it.files = pick.files;
     }
   }
+  if (plan.action === 'post' && !plan.items.some(function (x) { return x.item.picture; })) {   // без візуалу не подаємо (Юрій 19.12)
+    plan = { action: 'manual', reason: 'немає фото товару для візуалу (без нього не подаю)' };
+  }
   if (plan.action === 'manual') {
     bot_dsLog_(order.id, mode, 'вручну', '', ttn, plan.reason, order);
     var hubUrl = bot_hubEnabled_() ? bot_prop(BOT_HUB_PROP_URL).replace(/\/+$/, '') + '/queue' : '';
@@ -527,7 +538,10 @@ function bot_dsPost_(order, plan, mode) {
     caption = bot_dsCaption(blocks, plan.ttn, plan.urgent);
     var shown = live ? caption : '🧪 ТЕСТ (у групу не пішло)\n\n' + caption;   // розмітку додає bot_dsSendVisual_
     var sent = bot_dsRichOn_() ? bot_dsSendRich_(chatId, thread, plan, live) : null;      // таблицею (Юрій, 16.12)
-    if (!sent) sent = bot_dsSendVisual_(chatId, thread, plan.items.map(function (x) { return x.item.picture; }), shown);   // фото й листівок/стікерпаків (Юрій, 16.12)
+    if (!sent) {
+      try { sent = bot_dsSendVisual_(chatId, thread, plan.items.map(function (x) { return x.item.picture; }), shown); }   // фото й листівок/стікерпаків (Юрій, 16.12)
+      catch (e) { if (live) bot_dsReleaseNo_(order.id, no); throw e; }
+    }
     if (live) bot_handleOrderMessage(sent, caption, false);        // той самий розбір, що й для повідомлень менеджера
   }, 60000);
   // однаковий файл — один раз, з усіма номерами; усі файли одним блоком документів (Юрій, 16.12)
