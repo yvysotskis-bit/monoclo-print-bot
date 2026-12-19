@@ -4531,6 +4531,7 @@ function bot_hubDispatchItems(order) {
     var it = bot_dsItemInfo(p);
     if (it.kind === 'skip') return;
     var row = { title: it.title, name: it.name, color: it.color, size: it.size, qty: it.qty, kind: it.kind };
+    if (it.picture) row.image = bot_dsImageKey(it.picture);   // хаб розрізняє однакові назви за фото (19.12)
     if (p && p._colorFrom) row.color_from = p._colorFrom;
     out.push(row);
   });
@@ -4564,6 +4565,25 @@ function bot_dsPictureUrl(pic) {
   return u;
 }
 
+/**
+ * Ключ картинки товару: ім'я файлу з Shopify CDN без розширення й параметрів, нижній регістр.
+ * KeyCRM бере фото позиції з того самого CDN, тож так розрізняємо товари з однаковою назвою (два «Футболка Monoclo Dentist», 19.12).
+ */
+function bot_dsImageKey(url) {
+  var u = bot_dsPictureUrl(url);
+  if (!u) return '';
+  var f = String(u).split('?')[0].split('#')[0].split('/').pop() || '';
+  try { f = decodeURIComponent(f); } catch (e) { /* лишаємо як є */ }
+  return f.replace(/\.[a-z0-9]{2,5}$/i, '').toLowerCase();
+}
+
+/** Запис «Мапи» для позиції: спершу за фото товару, потім за назвою. */
+function bot_dsMapEntry(mapIdx, it) {
+  var ik = it && it.picture ? bot_dsImageKey(it.picture) : '';
+  if (ik && mapIdx['img:' + ik]) return mapIdx['img:' + ik];
+  return mapIdx[it.key];
+}
+
 // ---------- «Мапа принтів» ----------
 
 /**
@@ -4576,18 +4596,30 @@ function bot_dsMapIndex(rows) {
   (rows || []).forEach(function (r) {
     if (bot_trim(r.check).toLowerCase() !== 'ок') return;
     var titles = [r.product].concat(String(r.others || '').split(/[;\n]/));
+    var ik = r.image ? bot_dsImageKey(r.image) : '';
     titles.map(bot_trim).filter(Boolean).forEach(function (title) {
       var k = bot_dsKey(title);
       var e = idx[k];
-      if (!e) e = idx[k] = { print: bot_trim(r.print), placement: bot_trim(r.placement), notes: bot_trim(r.notes), ids: [], inks: {}, sides: {} };
+      if (!e) e = idx[k] = { print: bot_trim(r.print), placement: bot_trim(r.placement), notes: bot_trim(r.notes), ids: [], inks: {}, sides: {}, img: ik };
       else if (!e.notes && r.notes) e.notes = bot_trim(r.notes);
-      if (r.blocked) e.blocked = bot_trim(r.blocked);                       // хаб: файл не пройшов перевірку, людина не підтвердила
-      (r.ids || []).forEach(function (id) { if (id && e.ids.indexOf(id) < 0) e.ids.push(id); });
-      Object.keys(r.inks || {}).forEach(function (id) { if (/^[WB]$/.test(r.inks[id])) e.inks[id] = r.inks[id]; });   // фарба з хаба важливіша за назву
-      Object.keys(r.sides || {}).forEach(function (id) { if (r.sides[id] === 'front') e.sides[id] = 'front'; });      // сторона з хаба
+      // хаб: різні товари (різні фото) з однаковою назвою мають різні принти — за назвою не вгадуємо (Dentist, 19.12)
+      if (ik && e.img && ik !== e.img && bot_trim(r.print) !== e.print) e.conflict = true;
+      bot_dsMapAdd_(e, r);
     });
+    if (ik) {
+      var ie = idx['img:' + ik];
+      if (!ie) ie = idx['img:' + ik] = { print: bot_trim(r.print), placement: bot_trim(r.placement), notes: bot_trim(r.notes), ids: [], inks: {}, sides: {} };
+      bot_dsMapAdd_(ie, r);
+    }
   });
   return idx;
+}
+
+function bot_dsMapAdd_(e, r) {
+  if (r.blocked) e.blocked = bot_trim(r.blocked);                       // хаб: файл не пройшов перевірку, людина не підтвердила
+  (r.ids || []).forEach(function (id) { if (id && e.ids.indexOf(id) < 0) e.ids.push(id); });
+  Object.keys(r.inks || {}).forEach(function (id) { if (/^[WB]$/.test(r.inks[id])) e.inks[id] = r.inks[id]; });   // фарба з хаба важливіша за назву
+  Object.keys(r.sides || {}).forEach(function (id) { if (r.sides[id] === 'front') e.sides[id] = 'front'; });      // сторона з хаба
 }
 
 /** «abc, def» → ['abc','def'] (ID файлів у клітинці). */
@@ -4826,10 +4858,11 @@ function bot_dsPlan(order, mapIdx) {
       return;
     }
     if (it.kind === 'unknown') { problems.push('«' + it.name + '»: ' + (it.reason || 'не розпізнано')); return; }
-    var entry = mapIdx[it.key];
+    var entry = bot_dsMapEntry(mapIdx, it);
     if (!entry) { problems.push('«' + it.title + '» немає в «Мапі принтів» (або рядок не перевірено)'); return; }
     if (!it.size) { problems.push('«' + it.name + '»: невідомий розмір'); return; }
     if (!bot_dsWantInk(it.color)) { problems.push('«' + it.name + '»: колір «' + (it.color || '?') + '» — оберіть файл вручну'); return; }
+    if (entry.conflict) { problems.push('«' + it.title + '»: кілька товарів з такою назвою мають різні принти, а фото позиції не збіглося — оберіть вручну'); return; }
     if (!entry.ids.length) { problems.push('«' + it.title + '»: у «Мапі» немає файлів'); return; }
     if (entry.blocked) { problems.push('«' + it.title + '»: ' + entry.blocked); return; }   // поганий файл, Принт-хаб, 16.12
     for (var q = 0; q < it.qty; q++) items.push({ item: it, entry: entry });

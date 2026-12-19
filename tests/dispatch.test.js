@@ -352,3 +352,25 @@ test('Принт-хаб: файл не пройшов перевірку (неп
   assert.match(p.reason, /не пройшов перевірку.*tree-W\.png/);
   assert.equal(B.bot_dsMapIndex([Object.assign({}, rows[0], { blocked: '' })])[B.bot_dsKey(rows[0].product)].blocked, undefined);
 });
+
+test('Однакова назва, різні принти: беремо принт за фото позиції, без збігу фото — вручну (Dentist, 19.12)', () => {
+  const rows = [
+    { print: 'dentist', product: 'Футболка Monoclo Dentist', check: 'ок', placement: 'Позаду', notes: '', others: '', ids: ['idDentW_____________1'], inks: { 'idDentW_____________1': 'W' },
+      image: 'https://cdn.shopify.com/s/files/1/0727/8778/7997/files/futbolka-monoclo-dentist-2265967.jpg?v=1' },
+    { print: 'Dentist Doctor', product: 'Футболка Monoclo Dentist', check: 'ок', placement: 'Спереду і позаду', notes: '', others: '', ids: ['idPoster____________1', 'idLogo______________1'], sides: { 'idLogo______________1': 'front' },
+      image: 'https://cdn.shopify.com/s/files/1/0727/8778/7997/files/futbolka-monoclo-dentist-cornii-6818920.png?v=2' }
+  ];
+  const idx = B.bot_dsMapIndex(rows);
+  assert.equal(B.bot_dsImageKey(shopPic('https://cdn.shopify.com/s/files/1/0727/8778/7997/files/futbolka-monoclo-dentist-cornii-6818920.png?v=9')), 'futbolka-monoclo-dentist-cornii-6818920');
+  const pic = u => shopPic('https://cdn.shopify.com/s/files/1/0727/8778/7997/files/' + u);
+  const order = (picture) => ({ id: 1, status_id: 1, payment_status: 'paid', source_id: 212, shipping: { tracking_code: '20451621617800' }, tags: [],
+    products: [prod('Футболка Monoclo Dentist - Чорний / M', { picture: pic(picture) })] });
+  const pNew = B.bot_dsPlan(order('futbolka-monoclo-dentist-cornii-6818920.png'), idx);
+  assert.equal(pNew.action, 'post');
+  assert.equal(pNew.items[0].entry.print, 'Dentist Doctor');
+  const pOld = B.bot_dsPlan(order('futbolka-monoclo-dentist-2265967.jpg'), idx);
+  assert.equal(pOld.items[0].entry.print, 'dentist');
+  const pNone = B.bot_dsPlan(order('something-else.jpg'), idx);
+  assert.equal(pNone.action, 'manual');
+  assert.match(pNone.reason || JSON.stringify(pNone), /однаковою назвою|кілька товарів/);
+});
