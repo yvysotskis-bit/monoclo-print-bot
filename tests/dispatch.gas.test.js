@@ -520,6 +520,15 @@ test('Індивідуальні (Юрій, 16.12): файли з гілки д�
   assert.deepEqual(J2(sentFiles.map(f => [f.kind, f.file_id, f.name, f.from_name])), [['photo', 'PH1', '', 'Денис'], ['document', 'DOC1', 'tyareg.png', 'Денис'], ['document', 'DOC2', 'tyareg.tif', 'Денис']]);
   assert.equal(env.ctx.bot_indFlush_(), 0, 'черга порожня');
   assert.equal(env.ctx.bot_readOrders().length, 1, 'файли дизайнера не стають замовленнями');
+  // 1б) /bind designs у гілці «Готові дизайни | Файли» (Юрій 22.12): лише PNG-документи → хаб
+  env.ctx.bot_handleUpdate({ message: gmsg(20, { message_thread_id: 3, text: '/bind designs', from: { id: OWNER } }) });
+  assert.equal(String(env.ctx.bot_setting('DESIGNS_THREAD_ID')), '3');
+  env.ctx.bot_handleUpdate({ message: gmsg(21, { message_thread_id: 3, document: { file_id: 'D1', file_unique_id: 'uD1', file_name: 'LECLERC 3.png', mime_type: 'image/png', file_size: 4e6 } }) });
+  env.ctx.bot_handleUpdate({ message: gmsg(22, { message_thread_id: 3, document: { file_id: 'D2', file_unique_id: 'uD2', file_name: 'LECLERC 3.psd', mime_type: 'image/vnd.adobe.photoshop' } }) });
+  env.ctx.bot_handleUpdate({ message: gmsg(23, { message_thread_id: 3, photo: [{ file_id: 'P', file_unique_id: 'uP', width: 900, height: 900 }] }) });
+  assert.equal(env.ctx.bot_designsFlush_(), 1);
+  assert.deepEqual(J2(calls.find(c => c.path === '/api/design-files').body.files.map(f => [f.file_id, f.name])), [['D1', 'LECLERC 3.png']]);
+  assert.equal(env.ctx.bot_indFlush_(), 0, 'у індивідуалки не потрапило');
 
   // 2) оплачене індивідуальне з Instagram (джерело 198) → «вручну» в хаб з пакетом і картинкою
   env.ctx.bot_dsSetMode_('робочий');
