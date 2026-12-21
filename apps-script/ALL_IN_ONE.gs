@@ -1386,6 +1386,7 @@ function bot_poll() {
     try { bot_pollUpdates_(started); } catch (e) { bot_log('ПОМИЛКА', 'опитування Telegram', e.message); }
     try { bot_flushDeletes(); } catch (e) { bot_log('ПОМИЛКА', 'flushDeletes', e.message); }
     try { bot_indFlush_(); } catch (e) { bot_log('ПОМИЛКА', 'файли індивідуалок → хаб', e.message); }
+    try { bot_designsFlush_(); } catch (e) { bot_log('ПОМИЛКА', 'готові дизайни → хаб', e.message); }
     if (Date.now() - started < 150000) {
       try { bot_tickScheduled(started); } catch (e) { bot_log('ПОМИЛКА', 'tickScheduled', e.message); }
     }
@@ -1443,6 +1444,12 @@ function bot_onMessage(msg, edited) {
     if (cmd && cmd.cmd === 'bind') {
       if (!bot_isOwner(from.id)) return;
       return bot_cmdBind(msg, cmd.arg);
+    }
+    // гілка «Готові дизайни | Файли»: PNG → Принт-хаб, щоб шукати файли, яких немає на Диску (Юрій, 22.12)
+    var dsChat = bot_setting('DESIGNS_CHAT_ID');
+    if (dsChat && String(chat.id) === String(dsChat) && !edited) {
+      var dsThread = String(bot_setting('DESIGNS_THREAD_ID') || '0');
+      if (dsThread === '0' || bot_threadOf(msg) === dsThread) bot_designsCapture_(msg);
     }
     // гілка дизайнера «Індивідуалки | Файли»: файли → Принт-хаб (Юрій, 16.12)
     var indChat = bot_setting('IND_CHAT_ID');
@@ -1527,8 +1534,15 @@ function bot_cmdBind(msg, arg) {
     if (ri.ok) bot_scheduleDelete(chatId, ri.result.message_id, 10);
     return;
   }
+  if (what === 'designs') {                                          // гілка «Готові дизайни | Файли» (Юрій, 22.12)
+    bot_withLock(function () { bot_setSetting('DESIGNS_CHAT_ID', chatId); bot_setSetting('DESIGNS_THREAD_ID', thread); });
+    bot_log('ІНФО', 'bind designs', 'chat ' + chatId + ' thread ' + thread);
+    var rd = bot_send(chatId, '✅ Готово: нові PNG з цієї гілки передаю в Принт-хаб (розділ «З Telegram»).', opts);
+    if (rd.ok) bot_scheduleDelete(chatId, rd.result.message_id, 10);
+    return;
+  }
   if (what !== 'orders' && what !== 'report') {
-    var r0 = bot_send(chatId, 'Напишіть <code>/bind orders</code> (гілка замовлень), <code>/bind report</code> (гілка звіту) або <code>/bind ind</code> (файли індивідуалок).', opts);
+    var r0 = bot_send(chatId, 'Напишіть <code>/bind orders</code> (гілка замовлень), <code>/bind report</code> (гілка звіту), <code>/bind ind</code> (файли індивідуалок) або <code>/bind designs</code> (готові дизайни).', opts);
     if (r0.ok) bot_scheduleDelete(chatId, r0.result.message_id, 15);
     return;
   }
@@ -5802,6 +5816,27 @@ function bot_indFlush_() {
   var q = JSON.parse(raw);
   bot_hub('post', '/api/ind-files', { files: q });
   bot_setProp('IND_QUEUE', '[]');
+  return q.length;
+}
+
+// ---------- «Готові дизайни | Файли» → хаб (Юрій, 22.12, ідея 3) ----------
+
+/** PNG-документ з гілки готових дизайнів → у чергу для хабу (пачкою в кінці опитування). */
+function bot_designsCapture_(msg) {
+  var f = bot_indFileInfo(msg);
+  if (!f || f.kind !== 'document' || !(/\.png$/i.test(f.name || '') || /image\/png/i.test(f.mime || ''))) return;
+  var q = [];
+  try { q = JSON.parse(bot_prop('DESIGNS_QUEUE') || '[]'); } catch (e) { q = []; }
+  q.push(f);
+  bot_setProp('DESIGNS_QUEUE', JSON.stringify(q.slice(-60)));
+}
+
+function bot_designsFlush_() {
+  var raw = bot_prop('DESIGNS_QUEUE');
+  if (!raw || raw === '[]' || !bot_hubEnabled_()) return 0;
+  var q = JSON.parse(raw);
+  bot_hub('post', '/api/design-files', { files: q });
+  bot_setProp('DESIGNS_QUEUE', '[]');
   return q.length;
 }
 

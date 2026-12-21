@@ -746,6 +746,27 @@ function bot_indFlush_() {
   return q.length;
 }
 
+// ---------- «Готові дизайни | Файли» → хаб (Юрій, 22.12, ідея 3) ----------
+
+/** PNG-документ з гілки готових дизайнів → у чергу для хабу (пачкою в кінці опитування). */
+function bot_designsCapture_(msg) {
+  var f = bot_indFileInfo(msg);
+  if (!f || f.kind !== 'document' || !(/\.png$/i.test(f.name || '') || /image\/png/i.test(f.mime || ''))) return;
+  var q = [];
+  try { q = JSON.parse(bot_prop('DESIGNS_QUEUE') || '[]'); } catch (e) { q = []; }
+  q.push(f);
+  bot_setProp('DESIGNS_QUEUE', JSON.stringify(q.slice(-60)));
+}
+
+function bot_designsFlush_() {
+  var raw = bot_prop('DESIGNS_QUEUE');
+  if (!raw || raw === '[]' || !bot_hubEnabled_()) return 0;
+  var q = JSON.parse(raw);
+  bot_hub('post', '/api/design-files', { files: q });
+  bot_setProp('DESIGNS_QUEUE', '[]');
+  return q.length;
+}
+
 // ---------- скасовані після подачі (Юрій, 16.12) ----------
 
 /** ID статусів скасування в KeyCRM (раз на добу). */
