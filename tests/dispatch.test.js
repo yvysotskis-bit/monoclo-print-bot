@@ -127,6 +127,12 @@ test('Рішення по замовленню: подати / пропусти�
   p = J(B.bot_dsPlan(order([prod('Футболка Monoclo Formula 1 Christmas Tree - Чорний / L')], { tags: [{ name: 'З ЗАЛИШКІВ' }] }), idx));
   assert.equal(p.action, 'skip', 'тег «З ЗАЛИШКІВ» = зі складу, не друкуємо'); assert.match(p.reason, /ЗАЛИШКІВ/);
 
+  // подарункова карта (Юрій, 21.12, 47761): усе замовлення — вручну
+  p = J(B.bot_dsPlan(order([prod('Листівка Monoclo «З Новим роком» (Ялинка)'), prod('Подарункова карта Monoclo')]), idx));
+  assert.equal(p.action, 'manual'); assert.match(p.reason, /подарункова карта/);
+  p = J(B.bot_dsPlan(order([prod('Футболка Monoclo Formula 1 Christmas Tree - Чорний / L'), prod('Подарункова карта Monoclo')]), idx));
+  assert.equal(p.action, 'manual');
+
   // худі без принта (Юрій, 18.12, 47564): «N. Принт не потрібен / Худі чорне без флісу / S», без файлів
   p = J(B.bot_dsPlan(order([prod('Футболка Monoclo Formula 1 Christmas Tree - Чорний / L'), prod('Худі оверсайз Blank No Logo - S / Без флісу (не утеплений)')]), idx));
   assert.equal(p.action, 'post'); assert.equal(p.items.length, 2);

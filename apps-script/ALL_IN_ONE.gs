@@ -4805,6 +4805,11 @@ function bot_dsIsFromStock(order) {
   return ((order && order.tags) || []).some(function (t) { return /з\s*залишк/i.test(String(t && t.name || t)); });
 }
 
+/** Подарункова карта в замовленні: усе замовлення лишаємо на ручну подачу (Юрій, 21.12, 47761). */
+function bot_dsHasGiftCard(order) {
+  return ((order && order.products) || []).some(function (p) { return /подарунков\S*\s+карт|gift\s*card/i.test(String(p && p.name || '')); });
+}
+
 function bot_dsTtn(order) { return bot_normTtn(order && order.shipping && order.shipping.tracking_code || ''); }
 
 /**
@@ -4842,6 +4847,7 @@ function bot_dsIndLines(no, item) {
 function bot_dsPlan(order, mapIdx) {
   var ttn = bot_dsTtn(order);
   if (bot_dsIsFromStock(order)) return { action: 'skip', reason: 'тег «З ЗАЛИШКІВ» — відправка зі складу, не друкуємо', excluded: [] };
+  if (bot_dsHasGiftCard(order)) return { action: 'manual', reason: 'у замовленні подарункова карта — подайте вручну', excluded: [] };
   var items = [], excluded = [], problems = [], extras = [], customs = [];
   ((order && order.products) || []).forEach(function (p) {
     var it = bot_dsItemInfo(p);
