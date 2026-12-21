@@ -402,3 +402,17 @@ test('Нова ТТН після подачі (Юрій, 21.12, 47746): оста
   assert.ok(B.bot_dsLogMs('31.12 10:00', Date.parse('2027-01-02T00:00:00Z')) < Date.parse('2027-01-01T00:00:00Z'), 'грудень у січні — минулий рік');
   assert.equal(B.bot_dsLogMs('', now), 0);
 });
+
+test('Заміни в CRM (Юрій 22.12): додаємо артикул за ціною заглушки з тим самим кольором і розміром', () => {
+  const ph = (id, sku, color, size, price, extra = {}) => ({ id, name: 'Індивідуальний Принт Monoclo', sku, price, quantity: 1, properties: [{ name: 'Колір', value: color }, { name: 'Розмір', value: size }], ...extra });
+  const order = { id: 47783, products: [ph(1, 'IND-MC-0022', 'Чорний', 'L', 1999, { discount_amount: 100 }), ph(2, 'IND-MC-TS-3', 'Білий', 'M', 1450)] };
+  let r = J(B.bot_dsReplacePlan(order, { sku: '5552179953', color: 'Чорний', size: 'L', type: 'Худі фліс' }));
+  assert.equal(r.line.id, 1);
+  assert.deepEqual(r.body, { products: [{ sku: '5552179953', quantity: 1, price: 1999, discount_amount: 100 }] });
+  r = J(B.bot_dsReplacePlan(order, { sku: 'X1', color: 'Білий', size: 'M', type: 'Футболка' }));
+  assert.equal(r.line.id, 2);
+  assert.match(B.bot_dsReplacePlan(order, { sku: 'X1', color: 'Сірий', size: 'M' }).error, /немає заглушки/);
+  const done = { products: order.products.concat([{ id: 3, sku: '5552179953', name: 'Худі Monoclo Camp Nou - Чорний / L / Фліс' }]) };
+  assert.equal(B.bot_dsReplacePlan(done, { sku: '5552179953', color: 'Чорний', size: 'L' }).already, true, 'повторне натискання не додає вдруге');
+  assert.equal(B.bot_dsPlan(done, {}).action, 'manual', 'поки заглушка є — не подаємо');
+});

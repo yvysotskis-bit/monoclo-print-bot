@@ -486,6 +486,32 @@ test('Нова ТТН після подачі (Юрій, 21.12): таблиця,
   assert.equal(env.tg.sent.filter(s => String(s.chat_id) === String(GROUP) && /НОВА ТТН/.test(s.text || '')).length, 1, 'повтору немає');
 });
 
+test('Заміни в CRM (22.12): хаб просить → бот додає артикул у KeyCRM за ціною заглушки → відповідь у хаб', () => {
+  const env = setup();
+  const o = { id: 47783, products: [{ id: 1, name: 'Індивідуальний Принт Monoclo', sku: 'IND-MC-0022', price: 1999, quantity: 1, properties: [{ name: 'Колір', value: 'Чорний' }, { name: 'Розмір', value: 'L' }] }], shipping: { tracking_code: '20451600000001' } };
+  const puts = [];
+  env.state.keycrm = (method, path, body) => {
+    if (method === 'get' && /^\/order\/47783/.test(path)) return JSON.parse(JSON.stringify(o));
+    if (method === 'get' && /^\/offers\?filter\[sku\]=5552179953/.test(path)) return { data: [{ id: 9, sku: '5552179953' }] };
+    if (method === 'get' && /^\/offers/.test(path)) return { data: [] };
+    if (method === 'put') { puts.push([path, body]); o.products.push({ id: 2, sku: body.products[0].sku, price: body.products[0].price, quantity: 1, name: 'Худі Monoclo Camp Nou - Чорний / L / Фліс' }); return { id: 47783 }; }
+    throw new Error('неочікувано ' + method + ' ' + path);
+  };
+  const hubCalls = [];
+  env.ctx.bot_hubEnabled_ = () => true;
+  env.ctx.bot_hub = (method, path, body) => {
+    hubCalls.push([method, path, body]);
+    if (path === '/api/crm-replace') return { ok: true, rows: [{ id: 5, order_id: '47783', sku: '5552179953', color: 'Чорний', size: 'L', type: 'Худі фліс' }, { id: 6, order_id: '47783', sku: 'NOPE', color: 'Чорний', size: 'L' }] };
+    return { ok: true };
+  };
+  assert.equal(env.ctx.bot_dsReplaceTick_(), 2);
+  assert.equal(puts.length, 1);
+  assert.deepEqual(J2(puts[0]), ['/order/47783', { products: [{ sku: '5552179953', quantity: 1, price: 1999 }] }]);
+  const res = hubCalls.filter(c => /^\/api\/crm-replace\/\d+$/.test(c[1])).map(c => [c[1], c[2]]);
+  assert.deepEqual(J2(res[0]), ['/api/crm-replace/5', { ok: true, price: 1999 }]);
+  assert.match(res[1][1].error, /NOPE не знайдено/);
+});
+
 test('Індивідуальні (Юрій, 16.12): файли з гілки дизайнера → хаб; оплачене індивідуальне → хаб з підписом «Принт нижче» і картинкою KeyCRM; запис подачі хабу з файлами з Telegram', () => {
   const env = setup();
   env.props.HUB_URL = 'https://hub.test/'; env.props.HUB_KEY = 'k';
