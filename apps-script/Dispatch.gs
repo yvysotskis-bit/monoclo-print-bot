@@ -355,6 +355,7 @@ function bot_dsFastLoop_(started) {
     if (r.submit) bot_dsSubmitFromHub_();
     if (r.prepare) bot_dsPrepareFromHub_();
     if (r.uploads) bot_hubUploadsTick_();
+    if (r.replace) try { bot_dsReplaceTick_(); } catch (e) { /* наступного разу */ }
     if (r.jobs) try { bot_hubFileJobsTick_(10000); } catch (e) { /* наступного разу */ }
     if (Date.now() - started > budget - 8000) return;
     Utilities.sleep(7000);
@@ -421,6 +422,7 @@ function bot_dispatchTick() {
   try { bot_hubFileJobsTick_(20000); } catch (e) { bot_log('ПОМИЛКА', 'перевірка файлів для Принт-хабу', e.message); }
   try { bot_dsCancelTick_(); } catch (e) { bot_log('ПОМИЛКА', 'скасовані після подачі', e.message); }
   try { bot_dsTtnTick_(); } catch (e) { bot_log('ПОМИЛКА', 'нова ТТН після подачі', e.message); }
+  try { bot_dsReplaceTick_(); } catch (e) { if (!/HTTP 404/.test(e.message)) bot_log('ПОМИЛКА', 'заміна в CRM з Принт-хабу', e.message); }
   if (bot_dsMode_() === 'вимкнено' || !bot_prop(BOT_DS_PROP_KEY)) return;
   if (Date.now() - Number(bot_prop(BOT_DS_PROP_LAST) || 0) < 5 * 60000) return;
   bot_setProp(BOT_DS_PROP_LAST, Date.now());
@@ -787,6 +789,39 @@ function bot_dsRowMs_(r) {
   if (r.date && typeof r.date.getTime === 'function') return r.date.getTime();
   var d = bot_parseDate(String(r.date || ''));
   return d ? d.getTime() : 0;
+}
+
+// ---------- «Заміни в CRM» з Принт-хабу (Юрій 22.12, ідея 2) ----------
+
+/**
+ * Кнопка в хабі: додати до замовлення товар з каталогу (артикул) за ціною заглушки. Заглушку видаляє людина.
+ * Будь-який режим (це натискання людини). Результат → хаб: {ok, line_price} або {error}.
+ */
+function bot_dsReplaceTick_() {
+  if (!bot_hubEnabled_() || !bot_prop(BOT_DS_PROP_KEY)) return 0;
+  var list = (bot_hub('get', '/api/crm-replace').rows) || [];
+  list.forEach(function (q) {
+    var res;
+    try { res = bot_dsReplaceOne_(q); } catch (e) { res = { error: e.message }; }
+    try { bot_hub('post', '/api/crm-replace/' + q.id, res); } catch (e) { bot_log('ПОМИЛКА', 'заміна в CRM → хаб', e.message); }
+  });
+  return list.length;
+}
+
+function bot_dsReplaceOne_(q) {
+  var path = '/order/' + encodeURIComponent(q.order_id) + '?include=products.offer,tags,shipping';
+  var order = bot_kc('get', path);
+  var plan = bot_dsReplacePlan(order, q);
+  if (plan.already) return { ok: true, already: true };
+  if (plan.error) return { error: plan.error };
+  var offers = bot_kc('get', '/offers?filter[sku]=' + encodeURIComponent(q.sku));
+  if (!offers || !offers.data || !offers.data.length) return { error: 'артикул ' + q.sku + ' не знайдено в каталозі KeyCRM' };
+  bot_kc('put', '/order/' + encodeURIComponent(q.order_id), plan.body);
+  var after = bot_kc('get', path);
+  var added = ((after && after.products) || []).some(function (p) { return bot_trim(p.sku) === q.sku || bot_trim(p.offer && p.offer.sku) === q.sku; });
+  if (!added) return { error: 'KeyCRM прийняв запит, але товару ' + q.sku + ' у замовленні не видно' };
+  bot_log('ІНФО', 'заміна в CRM #' + q.order_id, q.sku + ' за ' + plan.body.products[0].price + ' ₴ (заглушку видаляє людина)');
+  return { ok: true, price: plan.body.products[0].price };
 }
 
 // ---------- нова ТТН після подачі (Юрій, 21.12, 47746) ----------
