@@ -568,6 +568,52 @@ function bot_dsCancelText(g) {
     'Якщо вже надруковано — напишіть, будь ласка, у відповідь.';
 }
 
+// ---------- нова ТТН після подачі (Юрій, 21.12, 47746) ----------
+
+/**
+ * Подані замовлення, у яких ТТН у KeyCRM змінилась після подачі.
+ * logRows: записи «Автоподачі» [{at: мс, orderId, result, nos, ttn}]; orders: замовлення KeyCRM (з shipping).
+ * Беремо останній запис «надіслано» / «ТТН змінено» за days днів → [{orderId, oldTtn, newTtn, nos:[№], order}].
+ */
+function bot_dsTtnChanges(logRows, orders, nowMs, days) {
+  var from = nowMs - days * 864e5, last = {};
+  (logRows || []).forEach(function (r) {
+    if (!/^(надіслано|ТТН змінено)$/.test(String(r.result || ''))) return;
+    if (!r.at || r.at < from || !bot_isTtn(bot_normTtn(r.ttn))) return;
+    var k = String(r.orderId);
+    if (!last[k] || r.at >= last[k].at) last[k] = r;
+  });
+  var out = [], seen = {};
+  (orders || []).forEach(function (o) {
+    var r = o && last[String(o.id)];
+    if (!r || seen[o.id]) return;
+    var t = bot_dsTtn(o), old = bot_normTtn(r.ttn);
+    if (!bot_isTtn(t) || t === old) return;
+    seen[o.id] = true;
+    out.push({ orderId: String(o.id), oldTtn: old, newTtn: t, order: o,
+      nos: String(r.nos || '').split(/[,;\s]+/).filter(function (x) { return /^\d+$/.test(x); }).map(Number) });
+  });
+  return out;
+}
+
+/** Відповідь у гілку «Замовлення на клієнта» про нову ТТН. */
+function bot_dsTtnChangeText(c) {
+  return '🔁 <b>НОВА ТТН</b> для №' + c.nos.join(', ') + ': <code>' + bot_esc(c.newTtn) + '</code>\n' +
+    'Стара ' + bot_esc(c.oldTtn) + ' — більше не використовувати.';
+}
+
+/** Час з «Автоподачі»: Date або «дд.мм гг:хх» (рік — поточний; якщо вийшло в майбутньому — минулий). */
+function bot_dsLogMs(v, nowMs) {
+  if (bot_isDate(v)) return v.getTime();
+  var m = String(v || '').match(/^(\d{1,2})\.(\d{1,2})(?:\.(\d{4}))?\s+(\d{1,2}):(\d{2})/);
+  if (!m) return 0;
+  var y = m[3] ? +m[3] : bot_kyivParts(new Date(nowMs)).y;
+  var d = bot_parseDate(m[1] + '.' + m[2] + '.' + y + ' ' + m[4] + ':' + m[5]);
+  if (!d) return 0;
+  if (!m[3] && d.getTime() > nowMs + 864e5) d = bot_parseDate(m[1] + '.' + m[2] + '.' + (y - 1) + ' ' + m[4] + ':' + m[5]);
+  return d ? d.getTime() : 0;
+}
+
 // ---------- дублі ручних подач (Юрій, 16.12) ----------
 
 /**

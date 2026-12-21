@@ -448,6 +448,44 @@ test('Скасовані після подачі (Юрій, 16.12): відпов
   assert.equal(env.ctx.bot_readOrders().find(o => o.no === 3400).status, 'В роботі');
 });
 
+test('Нова ТТН після подачі (Юрій, 21.12): таблиця, підпис посту, відповідь «НОВА ТТН», один раз', () => {
+  const env = setup();
+  env.ctx.bot_dsSetMode_('робочий');
+  env.setNow('2026-10-07T08:00:00Z');
+  env.kc.orders.push(order(47002, [P('Футболка Monoclo Formula 1 Christmas Tree - Чорний / L')]));
+  env.ctx.bot_dispatchRun();
+  const row = env.ctx.bot_readOrders().find(o => o.no === 3401);
+  const oldTtn = row.ttn;
+  const state = env.state.keycrm; let lists = 0;
+  env.state.keycrm = (method, path, body) => {
+    if (/filter\[updated_between\]/.test(path)) { lists++; return { data: env.kc.orders.map(o => JSON.parse(JSON.stringify(o))) }; }
+    const m = path.match(/^\/order\/(\d+)/);
+    if (m) return JSON.parse(JSON.stringify(env.kc.orders.find(x => x.id === Number(m[1]))));
+    return state(method, path, body);
+  };
+  env.setNow('2026-10-07T09:00:00Z');
+  env.ctx.bot_dsTtnTick_();
+  assert.equal(lists, 1);
+  assert.equal(env.ctx.bot_readOrders().find(o => o.no === 3401).ttn, oldTtn, 'ТТН та сама — нічого');
+  env.kc.orders[0].shipping.tracking_code = '20459999999999';               // менеджер створив нову ТТН
+  env.setNow('2026-10-07T09:20:00Z');
+  env.ctx.bot_dsTtnTick_();
+  const r2 = env.ctx.bot_readOrders().find(o => o.no === 3401);
+  assert.equal(r2.ttn, '20459999999999');
+  assert.match(r2.note, new RegExp('ТТН змінено з ' + oldTtn));
+  const ed = env.tg.calls.filter(c => c.method === 'editMessageCaption');
+  assert.equal(ed.length, 1);
+  assert.equal(ed[0].payload.message_id, Number(row.msgId));
+  assert.match(ed[0].payload.caption, /<b>3401\. Принт F1 TREE<\/b>[\s\S]*<code>20459999999999<\/code>/);
+  const g = env.tg.sent.filter(s => String(s.chat_id) === String(GROUP) && /НОВА ТТН/.test(s.text || ''));
+  assert.equal(g.length, 1);
+  assert.equal(g[0].reply_parameters.message_id, Number(row.msgId));
+  assert.ok(env.tg.sent.some(s => String(s.chat_id) === String(OWNER) && /нова ТТН/.test(s.text || '') && /Підпис посту в групі виправив/.test(s.text || '')));
+  env.setNow('2026-10-07T09:40:00Z');
+  env.ctx.bot_dsTtnTick_();
+  assert.equal(env.tg.sent.filter(s => String(s.chat_id) === String(GROUP) && /НОВА ТТН/.test(s.text || '')).length, 1, 'повтору немає');
+});
+
 test('Індивідуальні (Юрій, 16.12): файли з гілки дизайнера → хаб; оплачене індивідуальне → хаб з підписом «Принт нижче» і картинкою KeyCRM; запис подачі хабу з файлами з Telegram', () => {
   const env = setup();
   env.props.HUB_URL = 'https://hub.test/'; env.props.HUB_KEY = 'k';

@@ -16,6 +16,7 @@ var BOT_DS_PROP_LAST = 'DISPATCH_LAST_TS';
 var BOT_DS_PROP_STATUS = 'DISPATCH_READY_STATUS_ID';
 var BOT_DS_PROP_CANCEL = 'DISPATCH_CANCEL_STATUS_IDS';
 var BOT_DS_PROP_CANCEL_LAST = 'DISPATCH_CANCEL_LAST_TS';
+var BOT_DS_PROP_TTN_LAST = 'DISPATCH_TTN_LAST_TS';
 var BOT_DS_MAX_PER_RUN = 3;
 
 // ---------- KeyCRM ----------
@@ -419,6 +420,7 @@ function bot_dispatchTick() {
   try { bot_hubUploadsTick_(); } catch (e) { bot_log('ПОМИЛКА', 'файли з Принт-хабу', e.message); }
   try { bot_hubFileJobsTick_(20000); } catch (e) { bot_log('ПОМИЛКА', 'перевірка файлів для Принт-хабу', e.message); }
   try { bot_dsCancelTick_(); } catch (e) { bot_log('ПОМИЛКА', 'скасовані після подачі', e.message); }
+  try { bot_dsTtnTick_(); } catch (e) { bot_log('ПОМИЛКА', 'нова ТТН після подачі', e.message); }
   if (bot_dsMode_() === 'вимкнено' || !bot_prop(BOT_DS_PROP_KEY)) return;
   if (Date.now() - Number(bot_prop(BOT_DS_PROP_LAST) || 0) < 5 * 60000) return;
   bot_setProp(BOT_DS_PROP_LAST, Date.now());
@@ -764,6 +766,93 @@ function bot_dsRowMs_(r) {
   if (r.date && typeof r.date.getTime === 'function') return r.date.getTime();
   var d = bot_parseDate(String(r.date || ''));
   return d ? d.getTime() : 0;
+}
+
+// ---------- нова ТТН після подачі (Юрій, 21.12, 47746) ----------
+
+/**
+ * Раз на 15 хв (робочий режим): замовлення KeyCRM, змінені нещодавно, у яких ТТН уже не та, з якою їх подали
+ * (за останні 3 дні) → у таблиці нова ТТН, підпис посту в групі переписано з новою ТТН (якщо вийшло)
+ * + відповідь на пост «НОВА ТТН», повідомлення власникам, запис «ТТН змінено» в «Автоподачі».
+ * Вимкнути: «Налаштування» DISPATCH_TTN_WATCH = «ні».
+ */
+function bot_dsTtnTick_() {
+  if (bot_dsMode_() !== 'робочий' || !bot_prop(BOT_DS_PROP_KEY)) return;
+  if (String(bot_setting('DISPATCH_TTN_WATCH', 'так')).toLowerCase() === 'ні') return;
+  var now = Date.now(), last = Number(bot_prop(BOT_DS_PROP_TTN_LAST) || 0);
+  if (now - last < 15 * 60000) return;
+  bot_setProp(BOT_DS_PROP_TTN_LAST, now);
+  // запас 3 год: KeyCRM може рахувати час фільтра за Києвом, а не UTC
+  var since = last ? last - 3 * 3600e3 : now - 3 * 864e5;
+  var orders = bot_dsFetchUpdated_(since, now);
+  if (!orders.length) return;
+  bot_dsTtnChanges(bot_dsReadLog_(now), orders, now, 3).forEach(function (c) {
+    try { bot_dsTtnApply_(c); } catch (e) { bot_log('ПОМИЛКА', 'нова ТТН #' + c.orderId, e.message); }
+  });
+}
+
+function bot_dsKcTime_(ms) { return new Date(ms).toISOString().replace('T', ' ').slice(0, 19); }
+
+/** Замовлення KeyCRM, змінені між fromMs і toMs (до 500). */
+function bot_dsFetchUpdated_(fromMs, toMs) {
+  var out = [], range = encodeURIComponent(bot_dsKcTime_(fromMs) + ',' + bot_dsKcTime_(toMs));
+  for (var page = 1; page <= 10; page++) {
+    var r = bot_kc('get', '/order?limit=50&page=' + page + '&include=shipping&filter[updated_between]=' + range);
+    var d = (r && r.data) || [];
+    out = out.concat(d);
+    if (d.length < 50) break;
+  }
+  return out;
+}
+
+/** Записи «Автоподачі»: [{at, orderId, result, nos, ttn}]. */
+function bot_dsReadLog_(nowMs) {
+  var sh = bot_dsLogSheet_(), last = sh.getLastRow();
+  if (last < 2) return [];
+  var head = sh.getRange(1, 1, 1, sh.getLastColumn()).getValues()[0].map(String);
+  var col = function (name) { return head.indexOf(name); };
+  var iT = col('Час'), iO = col('Замовлення KeyCRM'), iR = col('Результат'), iN = col('№ у таблиці'), iTtn = col('ТТН');
+  return sh.getRange(2, 1, last - 1, head.length).getValues().map(function (v) {
+    return { at: bot_dsLogMs(v[iT], nowMs), orderId: String(v[iO]), result: String(v[iR]), nos: String(v[iN]), ttn: bot_normTtn(v[iTtn]) };
+  });
+}
+
+function bot_dsTtnApply_(c) {
+  var rows = [];
+  bot_withLock(function () {
+    var all = bot_readOrders().filter(function (o) { return o.ttn === c.oldTtn; });
+    rows = all.filter(function (o) { return c.nos.indexOf(Number(o.no)) >= 0; });
+    if (!rows.length) rows = all;
+    if (!rows.length) return;
+    bot_patchOrders(rows.map(function (o) {
+      return { row: o._row, fields: { ttn: c.newTtn, note: (o.note ? o.note + '; ' : '') + 'ТТН змінено з ' + c.oldTtn + ' (KeyCRM #' + c.orderId + ')' } };
+    }));
+  });
+  if (!c.nos.length) c.nos = rows.map(function (o) { return Number(o.no); });
+  var msg = rows.map(function (o) { return String(o.msgId || '').split(/[#.]/)[0]; }).filter(function (x) { return /^\d+$/.test(x); })[0] || '';
+  var chatId = bot_setting('GROUP_CHAT_ID'), thread = bot_setting('ORDERS_THREAD_ID');
+  var edited = chatId && msg ? bot_dsTtnEditCaption_(chatId, msg, c) : false;
+  if (chatId && thread) bot_send(chatId, bot_dsTtnChangeText(c), { thread: thread, replyTo: msg });
+  bot_sendToOwners('🔁 Замовлення KeyCRM <b>#' + c.orderId + '</b> (№' + c.nos.join(', ') + '): нова ТТН <code>' + c.newTtn + '</code>, була ' + c.oldTtn + '. ' +
+    (edited ? 'Підпис посту в групі виправив' : 'Підпис посту виправити не вдалось') + ', відповів у групі «НОВА ТТН», у таблиці ТТН замінив' + (rows.length ? '' : ' (рядків зі старою ТТН не знайшов)') + '.');
+  bot_dsLog_(c.orderId, 'робочий', 'ТТН змінено', c.nos.join(', '), c.newTtn, 'було ' + c.oldTtn + (edited ? '; підпис у групі виправлено' : ''));
+  bot_log('ІНФО', 'нова ТТН #' + c.orderId, c.oldTtn + ' → ' + c.newTtn);
+}
+
+/** Переписати підпис посту з новою ТТН: той самий план, ті самі №. Не вийшло (план інший, не наш пост) → false. */
+function bot_dsTtnEditCaption_(chatId, msgId, c) {
+  try {
+    var order = bot_kc('get', '/order/' + encodeURIComponent(c.orderId) + '?include=products.offer,tags,shipping');
+    var plan = bot_dsPlan(order, bot_dsReadMapIndex_());
+    if (plan.action !== 'post' || plan.items.length !== c.nos.length) return false;
+    var blocks = plan.items.map(function (x, k) { x.no = c.nos[k]; return x.extra ? bot_dsExtraLines(x.no, x.item) : bot_dsItemLines(x.no, x.entry, x.item); });
+    var r = bot_tgRaw('editMessageCaption', { chat_id: chatId, message_id: Number(msgId), caption: bot_dsCaptionHtml(bot_dsCaption(blocks, c.newTtn, plan.urgent)), parse_mode: 'HTML' });
+    if (!r.ok) bot_log('УВАГА', 'нова ТТН #' + c.orderId + ': підпис не змінено', r.description);
+    return !!r.ok;
+  } catch (e) {
+    bot_log('УВАГА', 'нова ТТН #' + c.orderId + ': підпис не змінено', e.message);
+    return false;
+  }
 }
 
 /**
