@@ -380,3 +380,25 @@ test('Однакова назва, різні принти: беремо при�
   assert.equal(pNone.action, 'manual');
   assert.match(pNone.reason || JSON.stringify(pNone), /однаковою назвою|кілька товарів/);
 });
+
+test('Нова ТТН після подачі (Юрій, 21.12, 47746): останній запис «надіслано»/«ТТН змінено» за 3 дні проти ТТН у KeyCRM', () => {
+  const now = Date.parse('2026-12-22T00:00:00Z');
+  const log = [
+    { at: now - 3600e3 * 26, orderId: '47746', result: 'надіслано', nos: '3792', ttn: '20451622997533' },
+    { at: now - 3600e3 * 20, orderId: '47700', result: 'надіслано', nos: '3760, 3761', ttn: '20451620000001' },
+    { at: now - 3600e3 * 10, orderId: '47700', result: 'ТТН змінено', nos: '3760, 3761', ttn: '20451620000002' },
+    { at: now - 864e5 * 5, orderId: '47500', result: 'надіслано', nos: '3500', ttn: '20451610000001' },
+    { at: now - 3600e3, orderId: '47801', result: 'вручну', nos: '', ttn: '20451630000001' }
+  ];
+  const kc = (id, ttn) => ({ id, shipping: { tracking_code: ttn } });
+  const ch = J(B.bot_dsTtnChanges(log, [kc(47746, '20451623721422'), kc(47700, '20451620000002'), kc(47500, '20451610000009'), kc(47801, '20451630000009'), kc(47999, '20451640000001')], now, 3));
+  assert.deepEqual(ch.map(c => [c.orderId, c.oldTtn, c.newTtn, c.nos]), [['47746', '20451622997533', '20451623721422', [3792]]]);
+  // ТТН прибрали (порожня) — не чіпаємо
+  assert.equal(B.bot_dsTtnChanges(log, [kc(47746, '')], now, 3).length, 0);
+  assert.match(B.bot_dsTtnChangeText(ch[0]), /НОВА ТТН.*№3792.*20451623721422[\s\S]*Стара 20451622997533/);
+  // час з журналу: «дд.мм гг:хх» без року
+  const ms = B.bot_dsLogMs('21.12 19:53', now);
+  assert.ok(Math.abs(ms - Date.parse('2026-12-21T17:53:00Z')) < 3 * 3600e3);
+  assert.ok(B.bot_dsLogMs('31.12 10:00', Date.parse('2027-01-02T00:00:00Z')) < Date.parse('2027-01-01T00:00:00Z'), 'грудень у січні — минулий рік');
+  assert.equal(B.bot_dsLogMs('', now), 0);
+});
