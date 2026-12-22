@@ -1382,6 +1382,7 @@ function bot_poll() {
   if (bot_prop(BOT_PROP.ENABLED) === '0') return;
   var started = Date.now();
   if (!bot_pollEnter_(started)) return;
+  BOT_DS_RUN_T0_ = started;
   try {
     try { bot_pollUpdates_(started); } catch (e) { bot_log('ПОМИЛКА', 'опитування Telegram', e.message); }
     try { bot_flushDeletes(); } catch (e) { bot_log('ПОМИЛКА', 'flushDeletes', e.message); }
@@ -5115,7 +5116,11 @@ var BOT_DS_PROP_STATUS = 'DISPATCH_READY_STATUS_ID';
 var BOT_DS_PROP_CANCEL = 'DISPATCH_CANCEL_STATUS_IDS';
 var BOT_DS_PROP_CANCEL_LAST = 'DISPATCH_CANCEL_LAST_TS';
 var BOT_DS_PROP_TTN_LAST = 'DISPATCH_TTN_LAST_TS';
+var BOT_DS_PROP_OPEN = 'DISPATCH_OPEN_';           // + № замовлення KeyCRM: подача, яку ще не завершено
 var BOT_DS_MAX_PER_RUN = 3;
+var BOT_DS_RUN_T0_ = 0;                          // початок цього запуску bot_poll (Google обриває запуск на 6-й хвилині)
+var BOT_DS_LATE_MS = 200000;                     // пізніше нову подачу не починаємо: можемо не встигнути надіслати файли
+var BOT_DS_DEAD_MS = 390000;                     // запуск, що почав подачу, вже точно не працює (6 хв + запас)
 
 // ---------- KeyCRM ----------
 
@@ -5513,6 +5518,7 @@ function bot_dsMode_() {
 
 /** Викликається з тригера щохвилини; сама працює раз на 5 хв. Подачі, замовлені кнопкою в хабі, — щохвилини й у будь-якому режимі. */
 function bot_dispatchTick() {
+  try { bot_dsResumeTick_(); } catch (e) { bot_log('ПОМИЛКА', 'обірвані подачі', e.message); }
   try { bot_dsOutboxTick_(); } catch (e) { bot_log('ПОМИЛКА', 'запис подач хабу в таблицю', e.message); }
   try { bot_hubMirrorTick_(false); } catch (e) { if (!/HTTP 404/.test(e.message)) bot_log('УВАГА', 'копія номерів для хабу', e.message); }
   try { bot_dsSubmitFromHub_(); } catch (e) { bot_log('ПОМИЛКА', 'подача з Принт-хабу', e.message); }
@@ -5569,6 +5575,7 @@ function bot_dispatchRun() {
 }
 
 function bot_dsHandleOrder_(order, mapIdx, mode) {
+  if (mode === 'робочий' && bot_prop(BOT_DS_PROP_OPEN + order.id)) return 'подачу ще завершую';   // пост уже в групі
   var plan = bot_dsPlan(order, mapIdx);
   var ttn = bot_dsTtn(order);
   if (plan.action === 'skip') { bot_dsLog_(order.id, mode, 'пропущено', '', ttn, plan.reason); return 'пропущено'; }
@@ -5598,6 +5605,7 @@ function bot_dsHandleOrder_(order, mapIdx, mode) {
   }
 
   if (mode === 'робочий') {
+    if (bot_dsLate_()) return 'відкладено до наступного запуску';  // 47869, 22.12: обрив між фото й файлом
     var existing = bot_readOrders().filter(function (x) { return x.ttn === plan.ttn; });
     if (existing.length) {                                        // менеджер уже подав цю ТТН
       bot_dsLog_(order.id, mode, 'вже в таблиці', existing[0].no, plan.ttn, 'ТТН уже є в «Замовленнях» (№' + existing[0].no + ')', order);
@@ -5633,7 +5641,7 @@ function bot_dsPost_(order, plan, mode) {
     chatId = bot_ownerIds()[0]; thread = '';
     if (!chatId) throw new Error('Немає власника (напишіть боту /start)');
   }
-  var caption = '';
+  var caption = '', post = null;
   bot_withLock(function () {                                       // № і рядки в таблиці — під блокуванням; файли надсилаємо вже після
     var no = bot_dsNextNo(bot_readOrders());
     if (live) no = bot_dsReserveNo_(order.id, plan.items.length, no);   // один лічильник з хабом (17.12)
@@ -5645,30 +5653,90 @@ function bot_dsPost_(order, plan, mode) {
       try { sent = bot_dsSendVisual_(chatId, thread, plan.items.map(function (x) { return x.item.picture; }), shown); }   // фото й листівок/стікерпаків (Юрій, 16.12)
       catch (e) { if (live) bot_dsReleaseNo_(order.id, no); throw e; }
     }
-    if (live) bot_handleOrderMessage(sent, caption, false);        // той самий розбір, що й для повідомлень менеджера
+    if (live) {
+      // пост уже в групі: запам'ятовуємо, що лишилось зробити, щоб після обриву доробити, а не подати вдруге
+      post = bot_dsPostState_(order, plan, sent, caption);
+      bot_dsOpenSet_(order.id, post);
+      bot_handleOrderMessage(sent, caption, false);                // той самий розбір, що й для повідомлень менеджера
+    }
   }, 60000);
+  if (live) return bot_dsFinishPost_(post, order);
+
+  var t = bot_dsPostState_(order, plan, null, caption);
+  bot_dsSendFiles_(chatId, thread, t.sends);
+  if (plan.excluded.length) bot_send(chatId, 'ℹ️ Не подано автоматично: ' + bot_esc(plan.excluded.join(', ')));
+  var pkg = null;
+  try { pkg = bot_dsFastPackage_(plan); } catch (e) { bot_log('УВАГА', 'пакет швидкої подачі #' + order.id, e.message); }
+  bot_dsLog_(order.id, mode, 'тест', '', plan.ttn, t.details, order, pkg);
+  bot_log('ІНФО', 'автоподача #' + order.id, mode + ' · №' + t.nos + ' · файлів ' + t.sends.length);
+  return 'тест №' + t.nos;
+}
+
+// ---------- незавершені подачі (Юрій, 22.12: №3923 пішов у групу без файлу, а потім замовлення подалось удруге) ----------
+
+/** Усе, що треба, щоб завершити подачу в іншому запуску: повідомлення, підпис, файли, деталі. */
+function bot_dsPostState_(order, plan, sent, caption) {
   // однаковий файл — один раз, з усіма номерами; усі файли одним блоком документів (Юрій, 16.12)
   var sends = bot_dsFileSends(plan.items.filter(function (x) { return !x.extra; }).map(function (x) {
     return { no: x.no, ink: bot_dsWantInk(x.item.color), files: x.files };
   }));
-  bot_dsSendFiles_(chatId, thread, sends);
-  var sentFiles = sends.length;
-  var nos = plan.items.map(function (x) { return x.no; }).join(', ');
-  var details = plan.items.map(function (x) { return x.no + ': ' + x.item.name + (x.extra ? ' (у посилку)' : ' → ' + x.files.map(function (f) { return f.name; }).join(', ')); }).join('\n') +
-    (plan.excluded.length ? '\nНе подано (вручну): ' + plan.excluded.join(', ') : '');
+  return {
+    id: String(order.id), at: Date.now(), tries: 0, ttn: plan.ttn, caption: caption,
+    nos: plan.items.map(function (x) { return x.no; }).join(', '),
+    msg: sent ? { message_id: sent.message_id, date: sent.date, chat: { id: sent.chat.id, type: sent.chat.type, username: sent.chat.username },
+      is_topic_message: sent.is_topic_message, message_thread_id: sent.message_thread_id } : null,
+    sends: sends.map(function (f) { return { id: f.id, label: f.label }; }),
+    details: (plan.items.map(function (x) { return x.no + ': ' + x.item.name + (x.extra ? ' (у посилку)' : ' → ' + x.files.map(function (f) { return f.name; }).join(', ')); }).join('\n') +
+      (plan.excluded.length ? '\nНе подано (вручну): ' + plan.excluded.join(', ') : '')).slice(0, 800)
+  };
+}
 
-  if (live) {
-    var done = Number(bot_setting('DISPATCH_DONE_STATUS_ID', '44')) || 44;
-    try { bot_kc('put', '/order/' + order.id, { status_id: done }); }
-    catch (e) { bot_sendToOwners('⚠️ #' + order.id + ' подано (№' + nos + '), але статус у KeyCRM не змінився: ' + bot_esc(e.message)); }
-  } else if (plan.excluded.length) {
-    bot_send(chatId, 'ℹ️ Не подано автоматично: ' + bot_esc(plan.excluded.join(', ')));
+/** post = null — подачу завершено. Властивість — до 9 КБ, тому кожна подача окремо; збій запису подачу не зупиняє. */
+function bot_dsOpenSet_(orderId, post) {
+  try {
+    if (post) bot_setProp(BOT_DS_PROP_OPEN + orderId, JSON.stringify(post)); else bot_delProp(BOT_DS_PROP_OPEN + orderId);
+  } catch (e) { bot_log('УВАГА', 'автоподача #' + orderId + ': стан подачі не записано', e.message); }
+}
+
+function bot_dsLate_() { return !!BOT_DS_RUN_T0_ && Date.now() - BOT_DS_RUN_T0_ > BOT_DS_LATE_MS; }
+
+/** Друга половина подачі: файли → статус KeyCRM → журнал. Збій файлів → доробить bot_dsResumeTick_, нового посту не буде. */
+function bot_dsFinishPost_(post, order) {
+  if (!post.filesOk) {
+    try { bot_dsSendFiles_(post.msg.chat.id, bot_setting('ORDERS_THREAD_ID'), post.sends); }
+    catch (e) {
+      post.failed = true; post.tries++;
+      bot_dsOpenSet_(post.id, post);
+      bot_log('ПОМИЛКА', 'автоподача #' + post.id + ': файли до №' + post.nos + ' не надіслано', e.message);
+      if (post.tries < 3) return 'файли до №' + post.nos + ' дошлю';
+      bot_sendToOwners('⚠️ <b>#' + bot_esc(post.id) + '</b> (№' + bot_esc(post.nos) + ') є в групі, але файли не надсилаються: ' + bot_esc(e.message) + '. Надішліть їх, будь ласка, вручну.');
+      post.details += '\nФайли не надіслано: ' + e.message;
+    }
+    post.filesOk = true;
+    bot_dsOpenSet_(post.id, post);
   }
-  var pkg = null;
-  if (!live) { try { pkg = bot_dsFastPackage_(plan); } catch (e) { bot_log('УВАГА', 'пакет швидкої подачі #' + order.id, e.message); } }
-  bot_dsLog_(order.id, mode, live ? 'надіслано' : 'тест', live ? nos : '', plan.ttn, details, order, pkg);
-  bot_log('ІНФО', 'автоподача #' + order.id, mode + ' · №' + nos + ' · файлів ' + sentFiles);
-  return (live ? 'надіслано №' : 'тест №') + nos;
+  var done = Number(bot_setting('DISPATCH_DONE_STATUS_ID', '44')) || 44;
+  try { bot_kc('put', '/order/' + post.id, { status_id: done }); }
+  catch (e) { bot_sendToOwners('⚠️ #' + post.id + ' подано (№' + post.nos + '), але статус у KeyCRM не змінився: ' + bot_esc(e.message)); }
+  bot_dsLog_(post.id, 'робочий', 'надіслано', post.nos, post.ttn, post.details, order);
+  bot_dsOpenSet_(post.id, null);
+  bot_log('ІНФО', 'автоподача #' + post.id, 'робочий · №' + post.nos + ' · файлів ' + post.sends.length);
+  return 'надіслано №' + post.nos;
+}
+
+/** Щохвилини: подачі, які обірвались після посту в групу, доводимо до кінця (рядки таблиці, файли, статус, журнал). */
+function bot_dsResumeTick_() {
+  var all = PropertiesService.getScriptProperties().getProperties();
+  Object.keys(all).filter(function (k) { return k.indexOf(BOT_DS_PROP_OPEN) === 0; }).forEach(function (k) {
+    var post = JSON.parse(all[k]), id = post.id;
+    if (!post.failed && Date.now() - post.at < BOT_DS_DEAD_MS) return;                  // той запуск, можливо, ще працює
+    if (bot_dsLate_()) return;
+    try {
+      bot_handleOrderMessage(post.msg, post.caption, false);                             // рядки вже є → нічого не робить
+      var order = bot_kc('get', '/order/' + encodeURIComponent(id) + '?include=products.offer,tags,shipping');
+      bot_log('УВАГА', 'завершую обірвану подачу #' + id, bot_dsFinishPost_(post, order));
+    } catch (e) { bot_log('ПОМИЛКА', 'завершення подачі #' + id, e.message); }
+  });
 }
 
 // ---------- меню ----------
