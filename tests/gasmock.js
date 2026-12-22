@@ -145,7 +145,7 @@ function newEnv(opts) {
       openByUrl: (url) => opts.oldWorkbook ? opts.oldWorkbook(url) : (() => { throw new Error('немає старої таблиці'); })(),
       openById: () => { throw new Error('openById не змодельовано'); }
     },
-    PropertiesService: { getScriptProperties: () => ({ getProperty: k => (k in props ? props[k] : null), setProperty: (k, v) => { props[k] = String(v); }, deleteProperty: k => { delete props[k]; } }) },
+    PropertiesService: { getScriptProperties: () => ({ getProperty: k => (k in props ? props[k] : null), setProperty: (k, v) => { props[k] = String(v); }, deleteProperty: k => { delete props[k]; }, getProperties: () => Object.assign({}, props) }) },
     LockService: { getScriptLock: () => ({ waitLock() {}, releaseLock() {}, tryLock: () => true }) },
     UrlFetchApp,
     Utilities: {

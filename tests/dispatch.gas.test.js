@@ -615,3 +615,61 @@ test('Без фото пост у групу не йде (Юрій 19.12): не�
   assert.equal(env.ctx.bot_readOrders().length, 1, 'рядка в «Замовленнях» немає (лише старий №3400)');
   assert.equal(env.kc.puts.length, 0, 'статус у KeyCRM не змінено');
 });
+
+// 47869 (22.12): запуск обірвався між фото й файлом → №3923–3924 без файлу, а потім те саме замовлення подано вдруге
+const groupSent = (env, method) => env.tg.sent.filter(s => String(s.chat_id) === String(GROUP) && s.method === method);
+function resumeEnv(id) {
+  const env = setup();
+  env.ctx.bot_dsSetMode_('робочий');
+  env.setNow('2026-10-07T08:00:00Z');
+  env.kc.orders.push(order(id, [P('Футболка Monoclo Formula 1 Christmas Tree - Чорний / L')]));
+  const list = env.state.keycrm;
+  env.state.keycrm = (m, path, body) => (m === 'get' && path.indexOf('/order/' + id) === 0 ? JSON.parse(JSON.stringify(env.kc.orders[0])) : list(m, path, body));
+  return env;
+}
+
+for (const [name, fn] of [['до запису в таблицю', 'bot_handleOrderMessage'], ['перед файлом', 'bot_dsSendFiles_']]) {
+  test('Обрив подачі ' + name + ': наступні запуски досилають файл, другого посту немає', () => {
+    const env = resumeEnv(47041), orig = env.ctx[fn];
+    env.ctx[fn] = () => { throw new Error('Google обірвав запуск'); };
+    env.ctx.bot_dispatchRun();
+    if (fn === 'bot_dsSendFiles_') { const k = 'DISPATCH_OPEN_47041', p = JSON.parse(env.props[k]); p.failed = false; p.tries = 0; env.props[k] = JSON.stringify(p); }   // справжній обрив: catch не виконався
+    env.ctx[fn] = orig;
+    assert.equal(groupSent(env, 'sendPhoto').length, 1);
+    assert.equal(groupSent(env, 'sendDocument').length, 0);
+
+    env.setNow('2026-10-07T08:02:00Z');                                  // старий запуск ще може працювати — чекаємо
+    env.ctx.bot_dispatchTick();
+    env.ctx.bot_dispatchRun();
+    assert.equal(groupSent(env, 'sendPhoto').length, 1);
+    assert.equal(groupSent(env, 'sendDocument').length, 0);
+
+    env.setNow('2026-10-07T08:07:00Z');
+    env.ctx.bot_dispatchTick();
+    env.ctx.bot_dispatchRun();
+    assert.equal(groupSent(env, 'sendPhoto').length, 1, 'посту вдруге немає');
+    assert.deepEqual(groupSent(env, 'sendDocument').map(s => s.document), ['F1-TREE-w.png'], 'файл дослано один раз');
+    assert.deepEqual(Array.from(env.ctx.bot_readOrders().map(o => o.no)), [3400, 3401]);
+    assert.deepEqual(env.kc.puts.map(p => p.body.status_id), [44]);
+    assert.ok(!Object.keys(env.props).some(k => k.indexOf('DISPATCH_OPEN_') === 0));
+  });
+}
+
+test('Файл не надсилається: три спроби без нового посту, далі — повідомлення власнику', () => {
+  const env = resumeEnv(47042);
+  env.ctx.bot_dsSendFiles_ = () => { throw new Error('Telegram недоступний'); };
+  env.ctx.bot_dispatchRun();
+  for (let i = 0; i < 4; i++) env.ctx.bot_dispatchTick();
+  assert.equal(groupSent(env, 'sendPhoto').length, 1);
+  assert.equal(env.tg.sent.filter(s => String(s.chat_id) === String(OWNER) && /файли не надсилаються/.test(s.text || '')).length, 1);
+  assert.deepEqual(env.kc.puts.map(p => p.body.status_id), [44]);
+});
+
+test('Запуск працює вже понад 200 с: нову подачу не починаємо, її робить наступний запуск', () => {
+  const env = resumeEnv(47043);
+  env.ctx.BOT_DS_RUN_T0_ = new Date('2026-10-07T07:56:00Z').getTime();
+  assert.match(env.ctx.bot_dispatchRun(), /відкладено/);
+  assert.equal(groupSent(env, 'sendPhoto').length, 0);
+  env.ctx.BOT_DS_RUN_T0_ = new Date('2026-10-07T08:00:00Z').getTime();
+  assert.match(env.ctx.bot_dispatchRun(), /#47043: надіслано №3401/);
+});

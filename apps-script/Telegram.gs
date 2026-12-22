@@ -240,6 +240,7 @@ function bot_poll() {
   if (bot_prop(BOT_PROP.ENABLED) === '0') return;
   var started = Date.now();
   if (!bot_pollEnter_(started)) return;
+  BOT_DS_RUN_T0_ = started;
   try {
     try { bot_pollUpdates_(started); } catch (e) { bot_log('ПОМИЛКА', 'опитування Telegram', e.message); }
     try { bot_flushDeletes(); } catch (e) { bot_log('ПОМИЛКА', 'flushDeletes', e.message); }
