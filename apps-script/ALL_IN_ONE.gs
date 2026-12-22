@@ -146,6 +146,8 @@ var BOT_DEFAULT_SETTINGS = [
   ['DISPATCH_DONE_STATUS_ID', '44', 'ID статусу KeyCRM «Передано на друк», який бот ставить після подачі'],
   ['DISPATCH_AUTO_SOURCES', '212,216', 'Джерела KeyCRM, оплачені замовлення з яких (з ТТН) подаються без менеджера: 212 сайт, 216 швидке замовлення'],
   ['DISPATCH_SINCE', '', 'Оплачені замовлення, створені раніше цього часу, автоматично не подаються (ставиться при першому вмиканні)'],
+  ['DISPATCH_PREPAID_SINCE', '', 'Замовлення з передоплатою і ТТН, створені після цього часу, бот подає сам (порожньо — вимкнено)'],
+  ['DISPATCH_PREPAID_SOURCES', '212,216,198', 'Джерела KeyCRM для подачі з передоплатою: 212 сайт, 216 швидке замовлення, 198 Instagram Monoclo'],
   ['DISPATCH_HOURS', '08:00-21:00', 'Години, коли бот подає замовлення (за Києвом)'],
   ['DISPATCH_IND', 'так', 'Індивідуальні замовлення (оплачені, з ТТН): бот передає їх у Принт-хаб, той шукає файли дизайнера за картинкою: так / ні'],
   ['IND_CHAT_ID', '', 'ID групи з гілкою «Індивідуалки | Файли» (/bind ind)'],
@@ -4821,6 +4823,22 @@ function bot_dsIsFromStock(order) {
   return ((order && order.tags) || []).some(function (t) { return /з\s*залишк/i.test(String(t && t.name || t)); });
 }
 
+var BOT_DS_PREPAID_WAIT_MS = 10 * 60000;
+
+/** Тег «Друк: На Валерія» — друкує інше виробництво, у групу KUZNECOFF сам бот не подає (22.12, 47881). */
+function bot_dsIsOtherProduction(order) {
+  return ((order && order.tags) || []).some(function (t) { return /друк\s*:?\s*на\s+валер/i.test(String(t && t.name || t)); });
+}
+
+/**
+ * Передоплату отримано (Юрій, 22.12): KeyCRM показує часткову оплату або сайт записав у коментар «Prepayment status: prepayment_paid»
+ * (сама оплата 300 грн із сайту в KeyCRM не потрапляє, замовлення лишається «Не сплачено», 47877). Повна оплата теж підходить.
+ */
+function bot_dsHasPrepaid(order) {
+  if (/^(part_paid|paid|overpaid)$/.test(String(order && order.payment_status || ''))) return true;
+  return /prepayment\s+status:\s*prepayment_paid\b/i.test(String(order && order.manager_comment || ''));
+}
+
 /** Подарункова карта в замовленні: усе замовлення лишаємо на ручну подачу (Юрій, 21.12, 47761). */
 function bot_dsHasGiftCard(order) {
   return ((order && order.products) || []).some(function (p) { return /подарунков\S*\s+карт|gift\s*card/i.test(String(p && p.name || '')); });
@@ -4829,11 +4847,11 @@ function bot_dsHasGiftCard(order) {
 function bot_dsTtn(order) { return bot_normTtn(order && order.shipping && order.shipping.tracking_code || ''); }
 
 /**
- * Чи підходить замовлення для автоподачі. cfg: {readyStatusId, autoSources:[ids], sinceMs}
- * → 'ready' (менеджер поставив «Готово до друку»), 'paid' (оплачено на сайті, є ТТН), '' (ні).
+ * Чи підходить замовлення для автоподачі. cfg: {readyStatusId, autoSources:[ids], sinceMs, prepaidSources:[ids], prepaidSinceMs, nowMs}
+ * → 'ready' (менеджер поставив «Готово до друку»), 'paid' (оплачено на сайті, є ТТН), 'prepaid' (передоплата, є ТТН), '' (ні).
  */
 function bot_dsTrigger(order, cfg) {
-  if (!order) return '';
+  if (!order || bot_dsIsOtherProduction(order)) return '';
   if (cfg.readyStatusId && Number(order.status_id) === Number(cfg.readyStatusId)) return 'ready';
   var created = Date.parse(String(order.created_at || '').replace(' ', 'T'));
   if (Number(order.status_id) === 1 && order.payment_status === 'paid' && bot_isTtn(bot_dsTtn(order)) &&
@@ -4841,6 +4859,12 @@ function bot_dsTrigger(order, cfg) {
   // індивідуальні (Instagram): оплачено й є ТТН → у хаб, який шукає файли дизайнера (Юрій, 16.12)
   if (cfg.ind && cfg.sinceMs && Number(order.status_id) === 1 && order.payment_status === 'paid' && bot_isTtn(bot_dsTtn(order)) &&
       bot_dsIsInd(order) && created && created >= cfg.sinceMs) return 'paid';
+  // передоплата й ТТН (Юрій, 22.12); 10 хв після останньої зміни чекаємо, щоб менеджер устиг поставити теги чи виправити товар
+  if (cfg.prepaidSinceMs && Number(order.status_id) === 1 && bot_isTtn(bot_dsTtn(order)) && bot_dsHasPrepaid(order) &&
+      (cfg.prepaidSources || []).indexOf(Number(order.source_id)) >= 0 && created && created >= cfg.prepaidSinceMs) {
+    var changed = Date.parse(String(order.updated_at || '').replace(' ', 'T'));
+    if (!changed || !cfg.nowMs || cfg.nowMs - changed >= BOT_DS_PREPAID_WAIT_MS) return 'prepaid';
+  }
   return '';
 }
 
@@ -5543,12 +5567,16 @@ function bot_dispatchRun() {
   var readyId = bot_dsReadyStatusId_();
   var sinceRaw = bot_setting('DISPATCH_SINCE', '');
   var since = bot_parseDate(sinceRaw);
+  var prepaid = bot_parseDate(bot_setting('DISPATCH_PREPAID_SINCE', ''));
   var cfg = {
     readyStatusId: readyId,
     // без чіткої дати запуску оплачені замовлення автоматично не подаємо (щоб не розіслати весь старий хвіст)
     autoSources: since ? String(bot_setting('DISPATCH_AUTO_SOURCES', '212,216')).split(/[,\s;]+/).filter(Boolean).map(Number) : [],
     ind: !/^(ні|no|0|вимк)/i.test(String(bot_setting('DISPATCH_IND', 'так')).trim()) && bot_hubEnabled_(),
-    sinceMs: since ? since.getTime() : 0
+    sinceMs: since ? since.getTime() : 0,
+    prepaidSources: String(bot_setting('DISPATCH_PREPAID_SOURCES', '212,216,198')).split(/[,\s;]+/).filter(Boolean).map(Number),
+    prepaidSinceMs: prepaid ? prepaid.getTime() : 0,
+    nowMs: Date.now()
   };
   var orders = bot_dsFetchOrders_(1);
   if (readyId) orders = orders.concat(bot_dsFetchOrders_(readyId));
