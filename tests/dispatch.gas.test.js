@@ -188,7 +188,7 @@ test('Принт-хаб: «Подати в групу» — робочий ре�
   };
   env.ctx.bot_dsSetMode_('тест');
   env.setNow('2026-10-07T21:30:00Z');                                   // 00:30 за Києвом — поза годинами автоподачі
-  env.kc.orders.push(order(47020, [P('Футболка Monoclo Formula 1 Christmas Tree - Чорний / L')]));
+  env.kc.orders.push(Object.assign(order(47020, [P('Футболка Monoclo Formula 1 Christmas Tree - Чорний / L')]), { tags: [{ name: '😈 ПРІОРІТЕТ 😈' }] }));
   env.ctx.bot_dispatchTick();
   const group = env.tg.sent.filter(s => String(s.chat_id) === String(GROUP));
   assert.ok(group.some(s => s.method === 'sendPhoto' && /^3401\. Принт F1 TREE/.test(s.caption)), 'візуал у групі без позначки ТЕСТ');
@@ -197,6 +197,7 @@ test('Принт-хаб: «Подати в групу» — робочий ре�
   assert.deepEqual(env.kc.puts.map(p => p.body.status_id), [44]);
   const rep = calls.filter(c => c.path === '/api/dispatches').map(c => c.body.rows[0]);
   assert.deepEqual(rep.map(r => [r.order_id, r.mode, r.result]), [['47020', 'робочий', 'надіслано']]);
+  assert.equal(rep[0].urgent, true, 'хаб ставить термінове першим');
   assert.equal(rep[0].items[0].kind, 'print');
   assert.equal(env.ctx.bot_dsMode_(), 'тест', 'режим не змінився');
   // хаб ще раз надіслав той самий запит — дубля в групі немає (ТТН уже в таблиці)

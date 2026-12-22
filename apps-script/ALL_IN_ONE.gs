@@ -5181,6 +5181,7 @@ function bot_hubReportDispatch_(order, mode, result, no, ttn, details, pkg, extr
   try {
     var row = { order_id: String(order.id), mode: mode, result: result, nos: String(no || ''), ttn: ttn || '',
       details: String(details || '').slice(0, 1500), items: bot_hubDispatchItems(order), at: new Date().toISOString() };
+    if (bot_dsIsUrgent(order)) row.urgent = true;                 // черга хабу: термінові перші (22.12)
     if (pkg) row.package = pkg;                                   // для швидкої подачі хабом
     if (extra) Object.keys(extra).forEach(function (k) { row[k] = extra[k]; });
     bot_hub('post', '/api/dispatches', { rows: [row] });
