@@ -163,6 +163,26 @@ test('Тригер: «Готово до друку» або оплачене з�
   assert.equal(B.bot_dsTrigger(o({ status_id: 44 }), cfg), '');                    // уже передано на друк
 });
 
+test('Тригер: передоплата і ТТН (Юрій, 22.12); тег «Друк: На Валерія» — ніколи', () => {
+  const at = s => Date.parse(s);
+  const cfg = { readyStatusId: 46, autoSources: [212, 216], sinceMs: at('2026-12-16T00:00:00Z'), prepaidSources: [212, 216, 198], prepaidSinceMs: at('2026-12-22T19:50:00Z'), nowMs: at('2026-12-22T21:00:00Z') };
+  const o = x => Object.assign({ status_id: 1, payment_status: 'part_paid', source_id: 198, created_at: '2026-12-22T20:22:00.000000Z', updated_at: '2026-12-22T20:26:00.000000Z', shipping: { tracking_code: '20451625544551' } }, x);
+  const site = 'Prepayment: Yes\nPrepayment total: 300 UAH\nPrepayment status: prepayment_paid';
+  assert.equal(B.bot_dsTrigger(o({}), cfg), 'prepaid');                                                    // 47878
+  assert.equal(B.bot_dsTrigger(o({ source_id: 212, payment_status: 'not_paid', manager_comment: site }), cfg), 'prepaid');   // 47877
+  assert.equal(B.bot_dsTrigger(o({ payment_status: 'not_paid' }), cfg), '');
+  assert.equal(B.bot_dsTrigger(o({ payment_status: 'not_paid', manager_comment: 'Prepayment status: prepayment_pending' }), cfg), '');
+  assert.equal(B.bot_dsTrigger(o({ shipping: { tracking_code: null } }), cfg), '');
+  assert.equal(B.bot_dsTrigger(o({ source_id: 5 }), cfg), '');                                             // Morning Star
+  assert.equal(B.bot_dsTrigger(o({ created_at: '2026-12-22T10:00:00.000000Z' }), cfg), '');               // старі не чіпаємо
+  assert.equal(B.bot_dsTrigger(o({ updated_at: '2026-12-22T20:55:00.000000Z' }), cfg), '');               // щойно змінили — чекаємо
+  assert.equal(B.bot_dsTrigger(o({}), Object.assign({}, cfg, { prepaidSinceMs: 0 })), '');                 // вимкнено
+  const tag = { tags: [{ name: 'Друк: На Валерія' }] };
+  assert.equal(B.bot_dsTrigger(o(tag), cfg), '');
+  assert.equal(B.bot_dsTrigger(o(Object.assign({ source_id: 212, payment_status: 'paid' }, tag)), cfg), '');
+  assert.equal(B.bot_dsTrigger(o(Object.assign({ status_id: 46 }, tag)), cfg), '');
+});
+
 test('Наступний № і години роботи', () => {
   assert.equal(B.bot_dsNextNo([{ no: 3385 }, { no: '' }, { no: 3400 }]), 3401);
   assert.equal(B.bot_dsInHours('08:00-21:00', 7 * 60 + 59), false);

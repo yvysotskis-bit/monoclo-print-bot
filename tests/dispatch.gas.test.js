@@ -673,3 +673,13 @@ test('Запуск працює вже понад 200 с: нову подачу 
   env.ctx.BOT_DS_RUN_T0_ = new Date('2026-10-07T08:00:00Z').getTime();
   assert.match(env.ctx.bot_dispatchRun(), /#47043: надіслано №3401/);
 });
+
+test('Передоплата із сайту + ТТН: бот подає сам; без DISPATCH_PREPAID_SINCE — ні', () => {
+  const env = setup();
+  env.ctx.bot_dsSetMode_('робочий');
+  env.setNow('2026-10-07T08:00:00Z');
+  env.kc.orders.push(order(47051, [P('Футболка Monoclo Formula 1 Christmas Tree - Чорний / L')], { payment_status: 'not_paid', manager_comment: 'Prepayment status: prepayment_paid', updated_at: '2026-10-07T07:40:00.000000Z' }));
+  assert.match(env.ctx.bot_dispatchRun(), /Нових замовлень/);
+  env.ctx.bot_setSetting('DISPATCH_PREPAID_SINCE', '07.10.2026 10:00');
+  assert.match(env.ctx.bot_dispatchRun(), /#47051: надіслано №3401/);
+});

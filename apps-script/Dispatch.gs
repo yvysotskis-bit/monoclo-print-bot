@@ -444,12 +444,16 @@ function bot_dispatchRun() {
   var readyId = bot_dsReadyStatusId_();
   var sinceRaw = bot_setting('DISPATCH_SINCE', '');
   var since = bot_parseDate(sinceRaw);
+  var prepaid = bot_parseDate(bot_setting('DISPATCH_PREPAID_SINCE', ''));
   var cfg = {
     readyStatusId: readyId,
     // без чіткої дати запуску оплачені замовлення автоматично не подаємо (щоб не розіслати весь старий хвіст)
     autoSources: since ? String(bot_setting('DISPATCH_AUTO_SOURCES', '212,216')).split(/[,\s;]+/).filter(Boolean).map(Number) : [],
     ind: !/^(ні|no|0|вимк)/i.test(String(bot_setting('DISPATCH_IND', 'так')).trim()) && bot_hubEnabled_(),
-    sinceMs: since ? since.getTime() : 0
+    sinceMs: since ? since.getTime() : 0,
+    prepaidSources: String(bot_setting('DISPATCH_PREPAID_SOURCES', '212,216,198')).split(/[,\s;]+/).filter(Boolean).map(Number),
+    prepaidSinceMs: prepaid ? prepaid.getTime() : 0,
+    nowMs: Date.now()
   };
   var orders = bot_dsFetchOrders_(1);
   if (readyId) orders = orders.concat(bot_dsFetchOrders_(readyId));
