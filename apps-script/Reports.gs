@@ -68,16 +68,89 @@ function bot_tickScheduled(startedMs) {
     }
   }
 
+  // 5а) тижнева резервна копія таблиці (нічне вікно)
+  bot_backupTick_(startedMs);
+
   // 5) місячний звіт 1-го числа (мітку «надіслано» ставимо лише після успіху — інакше збій = звіт втрачено)
   if (p.d === 1 && minutes >= 540 && String(bot_setting('MONTHLY_REPORT', 'так')).toLowerCase() !== 'ні' &&
       bot_prop(BOT_PROP.LAST_MONTH_REPORT) !== bot_monthKey(now)) {
     var prev = bot_prevYm(p.y, p.m);
     var allOk = true;
-    bot_ownerIds().forEach(function (id) {
+    bot_notifyIds().forEach(function (id) {
       try { bot_sendMonthly_(id, prev.y, prev.m, true); } catch (e) { allOk = false; bot_log('ПОМИЛКА', 'місячний звіт', e.message); }
     });
     if (allOk) bot_setProp(BOT_PROP.LAST_MONTH_REPORT, bot_monthKey(now));
   }
+}
+
+// ---------- резервна копія таблиці (щотижня, вночі) ----------
+
+var BOT_BACKUP_KEEP_ = 8;
+var BOT_BACKUP_PREFIX_ = 'Бекап Монокло ';
+
+function bot_backupFolder_() {
+  var id = bot_setting('BACKUP_FOLDER_ID');
+  if (id) { try { return DriveApp.getFolderById(id); } catch (e) { /* створимо нову */ } }
+  var parents = DriveApp.getFileById(bot_ss().getId()).getParents();
+  var parent = parents.hasNext() ? parents.next() : DriveApp.getRootFolder();
+  var folder = parent.createFolder('Монокло — бекапи');
+  bot_setSetting('BACKUP_FOLDER_ID', folder.getId());
+  return folder;
+}
+
+/** Копія всієї таблиці в папку бекапів; старіші за 8 останніх — у смітник Диска. */
+function bot_runBackup_() {
+  var folder = bot_backupFolder_();
+  var name = BOT_BACKUP_PREFIX_ + bot_dayKey(new Date());
+  var copy = bot_withLock(function () { return DriveApp.getFileById(bot_ss().getId()).makeCopy(name, folder); });
+  var list = [], it = folder.getFiles();
+  while (it.hasNext()) {
+    var f = it.next();
+    if (String(f.getName()).indexOf(BOT_BACKUP_PREFIX_) === 0) list.push({ id: f.getId(), created: f.getDateCreated().getTime() });
+  }
+  var old = bot_backupsToTrash(list, BOT_BACKUP_KEEP_, copy.getId());
+  old.forEach(function (id) { try { DriveApp.getFileById(id).setTrashed(true); } catch (e) { bot_log('УВАГА', 'бекап: стара копія', e.message); } });
+  return { name: name, id: copy.getId(), trashed: old.length };
+}
+
+function bot_backupTick_(startedMs) {
+  if (startedMs && Date.now() - startedMs > 100000) return;
+  var enabled = String(bot_setting('BACKUP', 'так')).toLowerCase() !== 'ні';
+  var last = Number(bot_prop(BOT_PROP.LAST_BACKUP_TS) || 0);
+  if (!bot_backupDue(Date.now(), last, bot_kyivParts(new Date()).h, enabled)) return;
+  bot_setProp(BOT_PROP.LAST_BACKUP_TS, Date.now());          // час спроби — до виконання: збій не повторюється щохвилини
+  try {
+    var r = bot_runBackup_();
+    bot_log('ІНФО', 'резервна копія', r.name + (r.trashed ? ' · прибрано старих: ' + r.trashed : ''));
+  } catch (e) {
+    bot_setProp(BOT_PROP.LAST_BACKUP_TS, Date.now() - 5.8 * 86400000);   // наступна спроба — приблизно за добу
+    bot_log('ПОМИЛКА', 'резервна копія', e.message);
+    try { bot_sendToOwners('⚠️ Не вдалося зробити щотижневу резервну копію таблиці: ' + bot_esc(bot_scrub(e.message)) + '. Спробую ще раз завтра вночі.'); } catch (e2) { /* ігноруємо */ }
+  }
+}
+
+// ---------- «сторож»: окремий тригер, що попереджає, коли бот мовчить ----------
+
+function bot_watchdog() {
+  try {
+    if (bot_prop(BOT_PROP.ENABLED) !== '1') return;
+    var limit = Number(bot_setting('WATCHDOG_MINUTES', '15'));
+    var last = Number(bot_prop(BOT_PROP.LAST_POLL_TS) || 0);
+    if (!last || isNaN(limit)) return;
+    var ageMin = Math.round((Date.now() - last) / 60000);
+    var alerted = bot_prop(BOT_PROP.WATCHDOG_ALERT);
+    var d = bot_watchdogDecide(ageMin, limit, alerted);
+    if (d === 'alert') {
+      bot_setProp(BOT_PROP.WATCHDOG_ALERT, String(Date.now()));
+      bot_log('ПОМИЛКА', 'сторож', 'бот мовчить ' + ageMin + ' хв');
+      bot_sendToOwners('🚨 Бот не опитував Telegram уже ' + ageMin + ' хв: нові замовлення не обробляються. Перевірте «🤖 Бот → Перевірити, що все працює» і лист про помилки від Google. Після відновлення напишу ще раз.');
+    } else if (d === 'recovered') {
+      var since = Number(alerted) || Date.now();
+      bot_delProp(BOT_PROP.WATCHDOG_ALERT);
+      bot_log('ІНФО', 'сторож', 'бот знову працює');
+      bot_sendToOwners('✅ Бот знову працює. Перерва була близько ' + Math.max(Math.round((Date.now() - since) / 60000) + limit, limit) + ' хв; повідомлення, надіслані в групу за цей час, будуть оброблені.');
+    }
+  } catch (e) { bot_log('ПОМИЛКА', 'сторож', e.message); }
 }
 
 // ---------- ранковий звіт ----------
@@ -148,7 +221,7 @@ function bot_sendStorageReportToOwners_() {
   });
   var parts = bot_buildStorageReport(orders, info, new Date(), { warnDays: isNaN(warn) ? 4 : warn });
   if (!parts.length) return;
-  bot_ownerIds().forEach(function (id) { bot_sendMany(id, parts); });
+  bot_notifyIds().forEach(function (id) { bot_sendMany(id, parts); });
 }
 
 // ---------- місячний звіт ----------

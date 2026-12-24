@@ -127,6 +127,7 @@ var BOT_NO_SIZE_TYPES = ['Шкарпетки короткі', 'Шкарпетк�
 // ---- Налаштування (аркуш «Налаштування»): [параметр, значення за замовчуванням, пояснення] ----
 var BOT_DEFAULT_SETTINGS = [
   ['OWNER_IDS', '', 'ID власників у Telegram (через кому). Заповнюється, коли власник напише боту /start'],
+  ['VIEWER_IDS', '', 'ID Telegram тих, хто лише отримує технічні повідомлення й звіти (через кому); команд і кнопок вони не мають'],
   ['GROUP_CHAT_ID', '', 'ID групи з виробництвом (ставиться командою /bind)'],
   ['ORDERS_THREAD_ID', '', 'ID гілки «Замовлення на клієнта» (/bind orders)'],
   ['REPORT_THREAD_ID', '', 'ID гілки «Реєстри» (/bind report)'],
@@ -135,6 +136,9 @@ var BOT_DEFAULT_SETTINGS = [
   ['REPORT_WARN_DAYS', '4', 'У ранковий звіт потрапляють лише ТТН, не передані ця кількість днів і більше'],
   ['STORAGE_WARN_DAYS', '4', 'Скільки днів посилка чекає на відділенні, щоб потрапити у звіт власнику'],
   ['NP_SENDER_PHONE', '', 'Телефон відправника (необов\'язково): тоді НП повертає ім\'я і телефон отримувача'],
+  ['BACKUP', 'так', 'Щотижнева резервна копія таблиці на Диск (папка «Монокло — бекапи», зберігається 8 останніх): так / ні'],
+  ['BACKUP_FOLDER_ID', '', 'ID папки з резервними копіями (створюється автоматично)'],
+  ['WATCHDOG_MINUTES', '15', 'Через скільки хвилин мовчання бота (не опитує Telegram) надіслати попередження власнику; 0 — вимкнути'],
   ['MONTHLY_REPORT', 'так', 'Місячний звіт 1-го числа: так / ні'],
   ['REACTIONS', 'так', 'Ставити реакцію 👌 на прийняте замовлення: так / ні'],
   ['ARCHIVE_FOLDER_ID', '', 'ID папки Google Диска з файлами виробництва (створюється автоматично)'],
@@ -170,7 +174,9 @@ var BOT_PROP = {
   PENDING_INPUT: 'PENDING_INPUT',
   ENABLED: 'BOT_ENABLED',
   BOT_USERNAME: 'BOT_USERNAME',
-  IMPORT_NP_QUEUE: 'IMPORT_NP_QUEUE'
+  IMPORT_NP_QUEUE: 'IMPORT_NP_QUEUE',
+  LAST_BACKUP_TS: 'LAST_BACKUP_TS',
+  WATCHDOG_ALERT: 'WATCHDOG_ALERT'
 };
 
 var BOT_ALLOWED_UPDATES = ['message', 'edited_message', 'callback_query', 'my_chat_member'];
@@ -552,6 +558,45 @@ function bot_priceFor(priceRows, type, date, today) {
   return best ? Number(best.price) : null;
 }
 
+// Окремий рядок прайсу «Тип (спереду і позаду)» діє для замовлень із принтом і спереду, і позаду
+var BOT_PLACEMENT_BOTH_SUFFIX_ = ' (спереду і позаду)';
+
+function bot_isVariantPriceType_(t) {
+  var s = String(t || '');
+  return s.length > BOT_PLACEMENT_BOTH_SUFFIX_.length && s.slice(-BOT_PLACEMENT_BOTH_SUFFIX_.length) === BOT_PLACEMENT_BOTH_SUFFIX_;
+}
+
+/** Ціна для замовлення з урахуванням розміщення принта (за відсутності варіанта — звичайна ціна типу). */
+function bot_priceForOrder(priceRows, type, placement, date, today) {
+  if (placement === 'Спереду і позаду') {
+    var v = bot_priceFor(priceRows, type + BOT_PLACEMENT_BOTH_SUFFIX_, date, today);
+    if (v !== null) return v;
+  }
+  return bot_priceFor(priceRows, type, date, today);
+}
+
+/**
+ * Що змінить «/reprice Тип»: лише неоплачені рядки «В роботі» цього типу з датою замовлення, без звірки.
+ * @return {items:[{row,no,old,neu}], oldSum, newSum, delta, skipped:{noPrice,same,noDate}, truncated}
+ */
+function bot_planReprice(orders, priceRows, type, today, limit) {
+  var items = [], skipped = { noPrice: 0, same: 0, noDate: 0 };
+  orders.forEach(function (o) {
+    if (o.type !== type || o.status !== 'В роботі' || o.paid === 'Оплачено' || o.paid === 'Спірна' || o.recon) return;
+    if (!bot_isDate(o.date)) { skipped.noDate++; return; }
+    var np = bot_priceForOrder(priceRows, o.type, o.placement, o.date, today);
+    if (np === null) { skipped.noPrice++; return; }
+    var old = Number(o.cost) || 0;
+    if (Math.abs(np - old) < 0.005) { skipped.same++; return; }
+    items.push({ row: o._row, no: o.no, old: old, neu: np });
+  });
+  var cap = limit || 300, truncated = items.length > cap;
+  if (truncated) items = items.slice(0, cap);
+  var oldSum = 0, newSum = 0;
+  items.forEach(function (i) { oldSum += i.old; newSum += i.neu; });
+  return { items: items, oldSum: bot_round2(oldSum), newSum: bot_round2(newSum), delta: bot_round2(newSum - oldSum), skipped: skipped, truncated: truncated };
+}
+
 /** Чинні ціни на сьогодні: [{type, price, from}] */
 function bot_currentPrices(priceRows, today) {
   var types = [];
@@ -834,6 +879,17 @@ function bot_ownerIds() {
 }
 
 function bot_isOwner(userId) { return bot_ownerIds().indexOf(String(userId)) >= 0; }
+
+/** «Лише читання»: отримують технічні повідомлення й звіти, але не можуть керувати ботом. */
+function bot_viewerIds() {
+  var owners = bot_ownerIds();
+  return String(bot_setting('VIEWER_IDS')).split(/[,\s;]+/).filter(function (id) { return id && owners.indexOf(id) < 0; });
+}
+
+function bot_isViewer(userId) { return bot_viewerIds().indexOf(String(userId)) >= 0; }
+
+/** Кому йдуть технічні повідомлення: власники, потім глядачі. */
+function bot_notifyIds() { return bot_ownerIds().concat(bot_viewerIds()); }
 
 // ---------- лог ----------
 
@@ -1241,6 +1297,10 @@ function bot_react(chatId, messageId, emoji) {
 
 function bot_sendToOwners(text, opts) {
   bot_ownerIds().forEach(function (id) { bot_send(id, text, opts); });
+  // «глядачі» (VIEWER_IDS) отримують ті самі технічні повідомлення, але без кнопок-дій
+  var plain = {};
+  Object.keys(opts || {}).forEach(function (k) { if (k !== 'keyboard') plain[k] = opts[k]; });
+  bot_viewerIds().forEach(function (id) { bot_send(id, text, plain); });
 }
 
 /** Звичайні повідомлення, довші за ліміт, надсилаємо кількома. */
@@ -1432,6 +1492,10 @@ function bot_onMessage(msg, edited) {
       bot_send(chat.id, '👋 Вітаю! Ви — власник бота. Далі:\n1) додайте бота в групу виробництва;\n2) у гілці «Замовлення на клієнта» напишіть <code>/bind orders</code>;\n3) у гілці «Реєстри» — <code>/bind report</code>.\n\n' + bot_helpText());
       return;
     }
+    if (bot_isViewer(from.id)) {
+      if (!edited) bot_send(chat.id, 'ℹ️ У вас доступ до технічних повідомлень і звітів. Команди й кнопки доступні лише власнику.');
+      return;
+    }
     if (!bot_isOwner(from.id)) { bot_log('УВАГА', 'чужий користувач', 'private ' + from.id + ' ' + (from.username || '')); return; }
     if (edited) return;
     if (msg.document) return bot_onDocument(msg);
@@ -1502,6 +1566,7 @@ function bot_helpText() {
     '• /disputes — відкладені спірні ТТН\n' +
     '• /files — папка з файлами виробництва\n' +
     '• /price — чинні ціни; /price Худі фліс 780 15.11.2026 — нова ціна\n' +
+    '• /reprice &lt;тип&gt; — перерахувати неоплачені замовлення за новою ціною\n' +
     '• /report — ранковий звіт зараз (тільки вам)\n' +
     '• /month — місячний звіт (/month 2026-08 — за вказаний місяць)\n' +
     '• /help — ця довідка';
@@ -1519,6 +1584,7 @@ function bot_onCommand(msg, c) {
     case 'disputes': return bot_cmdDisputes(chatId);
     case 'files': return bot_cmdFiles(chatId);
     case 'price': return bot_cmdPrice(chatId, c.arg);
+    case 'reprice': return bot_cmdReprice(chatId, c.arg);
     case 'report': return bot_cmdReport(chatId);
     case 'month': return bot_cmdMonth(chatId, c.arg);
     default: return bot_send(chatId, 'Не знаю такої команди. /help — що я вмію.');
@@ -1586,6 +1652,8 @@ function bot_onCallback(cb) {
         return bot_reconCallback(parts, ctx);
       case 'prcy': case 'prcn':
         return bot_priceCallback(parts, ctx);
+      case 'rpy': case 'rpn':
+        return bot_repriceCallback(parts, ctx);
       default:
         bot_answerCb(cb.id, 'Кнопка застаріла');
     }
@@ -1635,7 +1703,7 @@ function bot_buildOrderFields_(p, orderDate, priceRows, status) {
   var cost = '';
   if (status !== 'В роботі') cost = 0;
   else if (p.type) {
-    var price = bot_priceFor(priceRows, p.type, orderDate, new Date());
+    var price = bot_priceForOrder(priceRows, p.type, p.placement, orderDate, new Date());
     if (price === null) { issues.push('«' + p.type + '» немає в прайсі'); yellow.push('cost'); }
     else cost = price;
   } else {
@@ -1699,7 +1767,8 @@ function bot_handleOrderMessage(msg, caption, edited) {
         var built = bot_buildOrderFields_(p, orderDate, priceRows, existing.status);
         var f = built.fields;
         // вручну виправлену чи «за файлом» змінену собівартість не скидаємо: перераховуємо лише коли змінився тип речі
-        if (existing.status !== 'В роботі' || (existing.type === p.type && existing.cost > 0)) delete f.cost;
+        var bothChanged = (existing.placement === 'Спереду і позаду') !== (p.placement === 'Спереду і позаду');   // ціна залежить від «спереду і позаду»
+        if (existing.status !== 'В роботі' || (existing.type === p.type && existing.cost > 0 && !bothChanged)) delete f.cost;
         f.note = bot_mergeNote_(existing.note, built.issues);
         if (existing.ttn !== p.ttn) {                               // ТТН змінилась — старі дані НП недійсні
           f.stage = p.ttn ? '' : 'Немає ТТН'; f.npStatus = ''; f.ttnDate = ''; f.handoff = ''; f.arrived = '';
@@ -1819,6 +1888,54 @@ function bot_cmdPrice(chatId, arg) {
   bot_send(chatId, 'Додати нову ціну?\n<b>' + bot_esc(cmd.type) + '</b> — ' + bot_fmtMoney(cmd.price) + ' з ' + bot_fmtDate(cmd.from) +
     (cmd.isNew ? '\n🆕 Це новий тип речі — він з\'явиться у списку «Тип речі».' : '') + '\nСтарі рядки таблиці не змінюються.',
     { keyboard: { inline_keyboard: [[{ text: '✅ Так', callback_data: 'prcy|' + token }, { text: 'Ні', callback_data: 'prcn|' + token }]] } });
+}
+
+/** /reprice <Тип> — показує, які неоплачені рядки отримають нову ціну, і після «Так» міняє їх. */
+function bot_cmdReprice(chatId, arg) {
+  var rows = bot_readPriceRows(), today = new Date();
+  var known = bot_currentPrices(rows, today).map(function (c) { return c.type; }).filter(function (t) { return !bot_isVariantPriceType_(t); });
+  var typeIn = String(arg || '').trim().toLowerCase();
+  var type = '';
+  known.forEach(function (t) { if (t.toLowerCase() === typeIn) type = t; });
+  if (!type) {
+    return bot_send(chatId, 'Формат: <code>/reprice Худі фліс</code> — перерахувати за чинним прайсом неоплачені замовлення цього типу (за датою замовлення).\nТипи: ' + bot_esc(known.join(', ')));
+  }
+  var plan = bot_planReprice(bot_readOrders(), rows, type, today, 300);
+  var skip = plan.skipped;
+  var skipTxt = (skip.same ? '\nВже за чинною ціною: ' + skip.same : '') + (skip.noDate ? '\nБез дати замовлення (не чіпаю): ' + skip.noDate : '') + (skip.noPrice ? '\nБез ціни в прайсі на дату замовлення: ' + skip.noPrice : '');
+  if (!plan.items.length) return bot_send(chatId, '✅ <b>' + bot_esc(type) + '</b>: нічого міняти.' + skipTxt);
+  var sample = plan.items.slice(0, 8).map(function (i) { return '№' + i.no + ': ' + bot_fmtNum(i.old) + ' → ' + bot_fmtNum(i.neu); }).join('\n');
+  var token = bot_pendingPut({ kind: 'reprice', type: type, items: plan.items.map(function (i) { return [i.row, i.no, i.old, i.neu]; }) });
+  bot_send(chatId, '🔄 <b>' + bot_esc(type) + '</b>: змінити собівартість у <b>' + plan.items.length + '</b> неоплачених рядках?\n' +
+    bot_fmtMoney(plan.oldSum) + ' → ' + bot_fmtMoney(plan.newSum) + ' (' + (plan.delta >= 0 ? '+' : '') + bot_fmtNum(plan.delta) + ' грн)\n\n' + bot_esc(sample) +
+    (plan.items.length > 8 ? '\n… і ще ' + (plan.items.length - 8) : '') + (plan.truncated ? '\n⚠️ Показано перші 300; після цього надішліть команду ще раз.' : '') + skipTxt +
+    '\n\nОплачені, спірні й ті, що вже у звірці, не змінюються. Зараз у таблиці вручну виправлені суми також буде замінено.',
+    { keyboard: { inline_keyboard: [[{ text: '✅ Так', callback_data: 'rpy|' + token }, { text: 'Ні', callback_data: 'rpn|' + token }]] } });
+}
+
+function bot_repriceCallback(parts, ctx) {
+  var p = bot_pendingGet(parts[1]);
+  if (!p || p.kind !== 'reprice') { bot_answerCb(ctx.cb.id, 'Кнопка застаріла'); return bot_edit(ctx.chatId, ctx.msgId, 'Запит застарів — надішліть /reprice ще раз.'); }
+  if (parts[0] === 'rpn') { bot_pendingDrop(parts[1]); bot_answerCb(ctx.cb.id, 'Скасовано'); return bot_edit(ctx.chatId, ctx.msgId, 'Скасовано. Нічого не змінено.'); }
+  var applied = 0, skipped = 0, sumOld = 0, sumNew = 0;
+  bot_withLock(function () {
+    var byRow = {};
+    bot_readOrders().forEach(function (o) { byRow[o._row] = o; });
+    var stamp = bot_fmtDate(new Date());
+    var patches = [];
+    p.items.forEach(function (it) {
+      var o = byRow[it[0]];
+      // рядок міг змінитись після показу: оплата, звірка, інша собівартість, тип — тоді не чіпаємо
+      if (!o || o.type !== p.type || o.status !== 'В роботі' || o.paid === 'Оплачено' || o.paid === 'Спірна' || o.recon || Math.abs((Number(o.cost) || 0) - it[2]) > 0.005) { skipped++; return; }
+      patches.push({ row: o._row, fields: { cost: it[3], note: (o.note ? o.note + '; ' : '') + 'Ціна змінена /reprice ' + stamp + ': було ' + bot_fmtNum(it[2]) + ' → ' + bot_fmtNum(it[3]) } });
+      applied++; sumOld += it[2]; sumNew += it[3];
+    });
+    if (patches.length) bot_patchOrders(patches);
+  });
+  bot_pendingDrop(parts[1]);
+  bot_answerCb(ctx.cb.id, 'Готово');
+  bot_edit(ctx.chatId, ctx.msgId, '✅ <b>' + bot_esc(p.type) + '</b>: змінено рядків — ' + applied + (skipped ? ', пропущено (змінились відтоді) — ' + skipped : '') +
+    '\n' + bot_fmtMoney(bot_round2(sumOld)) + ' → ' + bot_fmtMoney(bot_round2(sumNew)) + '. Рядки мають примітку «Ціна змінена /reprice».');
 }
 
 function bot_priceCallback(parts, ctx) {
@@ -3347,6 +3464,30 @@ function bot_buildMonthReport(cur, prev) {
   return L.join('\n');
 }
 
+// ---------- резервні копії й «сторож» (чисті рішення) ----------
+
+/** Пора робити тижневу копію: ввімкнено, пройшло ≥ 6,8 доби від попередньої, нічне вікно 03:00–06:00 за Києвом. */
+function bot_backupDue(nowMs, lastTs, kyivHour, enabled) {
+  if (!enabled) return false;
+  if (kyivHour < 3 || kyivHour >= 6) return false;
+  return !lastTs || nowMs - lastTs >= 6.8 * 86400000;
+}
+
+/** Які копії відправити в смітник: усі, крім `keep` найновіших (і крім щойно створеної). files: [{id, created}] */
+function bot_backupsToTrash(files, keep, justCreatedId) {
+  var sorted = files.filter(function (f) { return f.id !== justCreatedId; }).sort(function (a, b) { return b.created - a.created; });
+  var room = Math.max(keep - 1, 0);                         // одне місце займає нова копія
+  return sorted.slice(room).map(function (f) { return f.id; });
+}
+
+/** Рішення «сторожа»: 'alert' (мовчить ≥ limit хв, ще не попереджали), 'recovered' (знову живий) або ''. */
+function bot_watchdogDecide(ageMin, limitMin, alerted) {
+  if (!limitMin) return '';
+  if (ageMin >= limitMin && !alerted) return 'alert';
+  if (ageMin < 5 && alerted) return 'recovered';
+  return '';
+}
+
 /** Рядок для аркуша «Місячні звіти» (порядок = BOT_MONTHLY_COLS). */
 function bot_monthlyRow(cur) {
   var s = cur.speed;
@@ -3435,16 +3576,89 @@ function bot_tickScheduled(startedMs) {
     }
   }
 
+  // 5а) тижнева резервна копія таблиці (нічне вікно)
+  bot_backupTick_(startedMs);
+
   // 5) місячний звіт 1-го числа (мітку «надіслано» ставимо лише після успіху — інакше збій = звіт втрачено)
   if (p.d === 1 && minutes >= 540 && String(bot_setting('MONTHLY_REPORT', 'так')).toLowerCase() !== 'ні' &&
       bot_prop(BOT_PROP.LAST_MONTH_REPORT) !== bot_monthKey(now)) {
     var prev = bot_prevYm(p.y, p.m);
     var allOk = true;
-    bot_ownerIds().forEach(function (id) {
+    bot_notifyIds().forEach(function (id) {
       try { bot_sendMonthly_(id, prev.y, prev.m, true); } catch (e) { allOk = false; bot_log('ПОМИЛКА', 'місячний звіт', e.message); }
     });
     if (allOk) bot_setProp(BOT_PROP.LAST_MONTH_REPORT, bot_monthKey(now));
   }
+}
+
+// ---------- резервна копія таблиці (щотижня, вночі) ----------
+
+var BOT_BACKUP_KEEP_ = 8;
+var BOT_BACKUP_PREFIX_ = 'Бекап Монокло ';
+
+function bot_backupFolder_() {
+  var id = bot_setting('BACKUP_FOLDER_ID');
+  if (id) { try { return DriveApp.getFolderById(id); } catch (e) { /* створимо нову */ } }
+  var parents = DriveApp.getFileById(bot_ss().getId()).getParents();
+  var parent = parents.hasNext() ? parents.next() : DriveApp.getRootFolder();
+  var folder = parent.createFolder('Монокло — бекапи');
+  bot_setSetting('BACKUP_FOLDER_ID', folder.getId());
+  return folder;
+}
+
+/** Копія всієї таблиці в папку бекапів; старіші за 8 останніх — у смітник Диска. */
+function bot_runBackup_() {
+  var folder = bot_backupFolder_();
+  var name = BOT_BACKUP_PREFIX_ + bot_dayKey(new Date());
+  var copy = bot_withLock(function () { return DriveApp.getFileById(bot_ss().getId()).makeCopy(name, folder); });
+  var list = [], it = folder.getFiles();
+  while (it.hasNext()) {
+    var f = it.next();
+    if (String(f.getName()).indexOf(BOT_BACKUP_PREFIX_) === 0) list.push({ id: f.getId(), created: f.getDateCreated().getTime() });
+  }
+  var old = bot_backupsToTrash(list, BOT_BACKUP_KEEP_, copy.getId());
+  old.forEach(function (id) { try { DriveApp.getFileById(id).setTrashed(true); } catch (e) { bot_log('УВАГА', 'бекап: стара копія', e.message); } });
+  return { name: name, id: copy.getId(), trashed: old.length };
+}
+
+function bot_backupTick_(startedMs) {
+  if (startedMs && Date.now() - startedMs > 100000) return;
+  var enabled = String(bot_setting('BACKUP', 'так')).toLowerCase() !== 'ні';
+  var last = Number(bot_prop(BOT_PROP.LAST_BACKUP_TS) || 0);
+  if (!bot_backupDue(Date.now(), last, bot_kyivParts(new Date()).h, enabled)) return;
+  bot_setProp(BOT_PROP.LAST_BACKUP_TS, Date.now());          // час спроби — до виконання: збій не повторюється щохвилини
+  try {
+    var r = bot_runBackup_();
+    bot_log('ІНФО', 'резервна копія', r.name + (r.trashed ? ' · прибрано старих: ' + r.trashed : ''));
+  } catch (e) {
+    bot_setProp(BOT_PROP.LAST_BACKUP_TS, Date.now() - 5.8 * 86400000);   // наступна спроба — приблизно за добу
+    bot_log('ПОМИЛКА', 'резервна копія', e.message);
+    try { bot_sendToOwners('⚠️ Не вдалося зробити щотижневу резервну копію таблиці: ' + bot_esc(bot_scrub(e.message)) + '. Спробую ще раз завтра вночі.'); } catch (e2) { /* ігноруємо */ }
+  }
+}
+
+// ---------- «сторож»: окремий тригер, що попереджає, коли бот мовчить ----------
+
+function bot_watchdog() {
+  try {
+    if (bot_prop(BOT_PROP.ENABLED) !== '1') return;
+    var limit = Number(bot_setting('WATCHDOG_MINUTES', '15'));
+    var last = Number(bot_prop(BOT_PROP.LAST_POLL_TS) || 0);
+    if (!last || isNaN(limit)) return;
+    var ageMin = Math.round((Date.now() - last) / 60000);
+    var alerted = bot_prop(BOT_PROP.WATCHDOG_ALERT);
+    var d = bot_watchdogDecide(ageMin, limit, alerted);
+    if (d === 'alert') {
+      bot_setProp(BOT_PROP.WATCHDOG_ALERT, String(Date.now()));
+      bot_log('ПОМИЛКА', 'сторож', 'бот мовчить ' + ageMin + ' хв');
+      bot_sendToOwners('🚨 Бот не опитував Telegram уже ' + ageMin + ' хв: нові замовлення не обробляються. Перевірте «🤖 Бот → Перевірити, що все працює» і лист про помилки від Google. Після відновлення напишу ще раз.');
+    } else if (d === 'recovered') {
+      var since = Number(alerted) || Date.now();
+      bot_delProp(BOT_PROP.WATCHDOG_ALERT);
+      bot_log('ІНФО', 'сторож', 'бот знову працює');
+      bot_sendToOwners('✅ Бот знову працює. Перерва була близько ' + Math.max(Math.round((Date.now() - since) / 60000) + limit, limit) + ' хв; повідомлення, надіслані в групу за цей час, будуть оброблені.');
+    }
+  } catch (e) { bot_log('ПОМИЛКА', 'сторож', e.message); }
 }
 
 // ---------- ранковий звіт ----------
@@ -3515,7 +3729,7 @@ function bot_sendStorageReportToOwners_() {
   });
   var parts = bot_buildStorageReport(orders, info, new Date(), { warnDays: isNaN(warn) ? 4 : warn });
   if (!parts.length) return;
-  bot_ownerIds().forEach(function (id) { bot_sendMany(id, parts); });
+  bot_notifyIds().forEach(function (id) { bot_sendMany(id, parts); });
 }
 
 // ---------- місячний звіт ----------
@@ -3852,7 +4066,7 @@ function bot_setupPrice_() {
 /** Список «Тип речі» в «Довідниках» — звичайні значення з аркуша «Прайс» (без формул, щоб не було #ERROR!). */
 function bot_syncTypeList() {
   var types = [];
-  bot_readPriceRows().forEach(function (r) { if (types.indexOf(r.type) < 0) types.push(r.type); });
+  bot_readPriceRows().forEach(function (r) { if (!bot_isVariantPriceType_(r.type) && types.indexOf(r.type) < 0) types.push(r.type); });   // «Тип (спереду і позаду)» — лише ціна, не окремий тип
   var sh = bot_sheet(BOT_SHEETS.lists);
   sh.getRange(2, 1, 39, 1).clearContent();
   if (types.length) sh.getRange(2, 1, types.length, 1).setValues(types.map(function (t) { return [t]; }));
@@ -6486,6 +6700,7 @@ var BOT_COMMANDS_ = [
   { command: 'disputes', description: 'Відкладені спірні ТТН' },
   { command: 'files', description: 'Папка з файлами виробництва' },
   { command: 'price', description: 'Чинні ціни / нова ціна' },
+  { command: 'reprice', description: 'Перерахувати неоплачені за новою ціною' },
   { command: 'report', description: 'Ранковий звіт зараз' },
   { command: 'month', description: 'Місячний звіт' }
 ];
@@ -6524,12 +6739,13 @@ function bot_alert_(title, text) { bot_ui_().alert(title, text, bot_ui_().Button
 // ---------- тригер і вмикання ----------
 
 function bot_removeTriggers() {
-  ScriptApp.getProjectTriggers().forEach(function (t) { if (t.getHandlerFunction() === 'bot_poll') ScriptApp.deleteTrigger(t); });
+  ScriptApp.getProjectTriggers().forEach(function (t) { var h = t.getHandlerFunction(); if (h === 'bot_poll' || h === 'bot_watchdog') ScriptApp.deleteTrigger(t); });
 }
 
 function bot_installTrigger() {
   bot_removeTriggers();
   ScriptApp.newTrigger('bot_poll').timeBased().everyMinutes(1).create();
+  ScriptApp.newTrigger('bot_watchdog').timeBased().everyMinutes(10).create();       // сторож: попереджає, якщо бот замовк
 }
 
 /** Вмикає бота: прибирає вебхук, реєструє команди, ставить тригер «щохвилини». Повертає @username. */
@@ -6667,6 +6883,8 @@ function bot_healthChecks() {
   var last = Number(bot_prop(BOT_PROP.LAST_POLL_TS) || 0);
   var age = last ? Math.round((Date.now() - last) / 60000) : null;
   add(age !== null && age <= 3, age === null ? 'Бот ще не опитував Telegram' : 'Останнє опитування: ' + age + ' хв тому');
+  var wd = ScriptApp.getProjectTriggers().filter(function (t) { return t.getHandlerFunction() === 'bot_watchdog'; }).length;
+  add(wd >= 1 || String(bot_setting('WATCHDOG_MINUTES', '15')) === '0', wd >= 1 ? 'Сторож (попередження, якщо бот замовк) працює' : 'Сторожа немає — натисніть «Увімкнути бота»');
   add(bot_ownerIds().length > 0, bot_ownerIds().length ? 'Власник: ' + bot_ownerIds().join(', ') : 'Власника немає — напишіть боту /start');
   add(!!bot_setting('GROUP_CHAT_ID') && bot_setting('ORDERS_THREAD_ID') !== '', 'Гілка замовлень (/bind orders): ' + (bot_setting('ORDERS_THREAD_ID') !== '' ? 'задано' : 'не задано'));
   add(!!bot_setting('GROUP_CHAT_ID') && bot_setting('REPORT_THREAD_ID') !== '', 'Гілка звіту (/bind report): ' + (bot_setting('REPORT_THREAD_ID') !== '' ? 'задано' : 'не задано'));

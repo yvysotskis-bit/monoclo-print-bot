@@ -36,7 +36,7 @@ function bot_buildOrderFields_(p, orderDate, priceRows, status) {
   var cost = '';
   if (status !== 'В роботі') cost = 0;
   else if (p.type) {
-    var price = bot_priceFor(priceRows, p.type, orderDate, new Date());
+    var price = bot_priceForOrder(priceRows, p.type, p.placement, orderDate, new Date());
     if (price === null) { issues.push('«' + p.type + '» немає в прайсі'); yellow.push('cost'); }
     else cost = price;
   } else {
@@ -100,7 +100,8 @@ function bot_handleOrderMessage(msg, caption, edited) {
         var built = bot_buildOrderFields_(p, orderDate, priceRows, existing.status);
         var f = built.fields;
         // вручну виправлену чи «за файлом» змінену собівартість не скидаємо: перераховуємо лише коли змінився тип речі
-        if (existing.status !== 'В роботі' || (existing.type === p.type && existing.cost > 0)) delete f.cost;
+        var bothChanged = (existing.placement === 'Спереду і позаду') !== (p.placement === 'Спереду і позаду');   // ціна залежить від «спереду і позаду»
+        if (existing.status !== 'В роботі' || (existing.type === p.type && existing.cost > 0 && !bothChanged)) delete f.cost;
         f.note = bot_mergeNote_(existing.note, built.issues);
         if (existing.ttn !== p.ttn) {                               // ТТН змінилась — старі дані НП недійсні
           f.stage = p.ttn ? '' : 'Немає ТТН'; f.npStatus = ''; f.ttnDate = ''; f.handoff = ''; f.arrived = '';
@@ -220,6 +221,54 @@ function bot_cmdPrice(chatId, arg) {
   bot_send(chatId, 'Додати нову ціну?\n<b>' + bot_esc(cmd.type) + '</b> — ' + bot_fmtMoney(cmd.price) + ' з ' + bot_fmtDate(cmd.from) +
     (cmd.isNew ? '\n🆕 Це новий тип речі — він з\'явиться у списку «Тип речі».' : '') + '\nСтарі рядки таблиці не змінюються.',
     { keyboard: { inline_keyboard: [[{ text: '✅ Так', callback_data: 'prcy|' + token }, { text: 'Ні', callback_data: 'prcn|' + token }]] } });
+}
+
+/** /reprice <Тип> — показує, які неоплачені рядки отримають нову ціну, і після «Так» міняє їх. */
+function bot_cmdReprice(chatId, arg) {
+  var rows = bot_readPriceRows(), today = new Date();
+  var known = bot_currentPrices(rows, today).map(function (c) { return c.type; }).filter(function (t) { return !bot_isVariantPriceType_(t); });
+  var typeIn = String(arg || '').trim().toLowerCase();
+  var type = '';
+  known.forEach(function (t) { if (t.toLowerCase() === typeIn) type = t; });
+  if (!type) {
+    return bot_send(chatId, 'Формат: <code>/reprice Худі фліс</code> — перерахувати за чинним прайсом неоплачені замовлення цього типу (за датою замовлення).\nТипи: ' + bot_esc(known.join(', ')));
+  }
+  var plan = bot_planReprice(bot_readOrders(), rows, type, today, 300);
+  var skip = plan.skipped;
+  var skipTxt = (skip.same ? '\nВже за чинною ціною: ' + skip.same : '') + (skip.noDate ? '\nБез дати замовлення (не чіпаю): ' + skip.noDate : '') + (skip.noPrice ? '\nБез ціни в прайсі на дату замовлення: ' + skip.noPrice : '');
+  if (!plan.items.length) return bot_send(chatId, '✅ <b>' + bot_esc(type) + '</b>: нічого міняти.' + skipTxt);
+  var sample = plan.items.slice(0, 8).map(function (i) { return '№' + i.no + ': ' + bot_fmtNum(i.old) + ' → ' + bot_fmtNum(i.neu); }).join('\n');
+  var token = bot_pendingPut({ kind: 'reprice', type: type, items: plan.items.map(function (i) { return [i.row, i.no, i.old, i.neu]; }) });
+  bot_send(chatId, '🔄 <b>' + bot_esc(type) + '</b>: змінити собівартість у <b>' + plan.items.length + '</b> неоплачених рядках?\n' +
+    bot_fmtMoney(plan.oldSum) + ' → ' + bot_fmtMoney(plan.newSum) + ' (' + (plan.delta >= 0 ? '+' : '') + bot_fmtNum(plan.delta) + ' грн)\n\n' + bot_esc(sample) +
+    (plan.items.length > 8 ? '\n… і ще ' + (plan.items.length - 8) : '') + (plan.truncated ? '\n⚠️ Показано перші 300; після цього надішліть команду ще раз.' : '') + skipTxt +
+    '\n\nОплачені, спірні й ті, що вже у звірці, не змінюються. Зараз у таблиці вручну виправлені суми також буде замінено.',
+    { keyboard: { inline_keyboard: [[{ text: '✅ Так', callback_data: 'rpy|' + token }, { text: 'Ні', callback_data: 'rpn|' + token }]] } });
+}
+
+function bot_repriceCallback(parts, ctx) {
+  var p = bot_pendingGet(parts[1]);
+  if (!p || p.kind !== 'reprice') { bot_answerCb(ctx.cb.id, 'Кнопка застаріла'); return bot_edit(ctx.chatId, ctx.msgId, 'Запит застарів — надішліть /reprice ще раз.'); }
+  if (parts[0] === 'rpn') { bot_pendingDrop(parts[1]); bot_answerCb(ctx.cb.id, 'Скасовано'); return bot_edit(ctx.chatId, ctx.msgId, 'Скасовано. Нічого не змінено.'); }
+  var applied = 0, skipped = 0, sumOld = 0, sumNew = 0;
+  bot_withLock(function () {
+    var byRow = {};
+    bot_readOrders().forEach(function (o) { byRow[o._row] = o; });
+    var stamp = bot_fmtDate(new Date());
+    var patches = [];
+    p.items.forEach(function (it) {
+      var o = byRow[it[0]];
+      // рядок міг змінитись після показу: оплата, звірка, інша собівартість, тип — тоді не чіпаємо
+      if (!o || o.type !== p.type || o.status !== 'В роботі' || o.paid === 'Оплачено' || o.paid === 'Спірна' || o.recon || Math.abs((Number(o.cost) || 0) - it[2]) > 0.005) { skipped++; return; }
+      patches.push({ row: o._row, fields: { cost: it[3], note: (o.note ? o.note + '; ' : '') + 'Ціна змінена /reprice ' + stamp + ': було ' + bot_fmtNum(it[2]) + ' → ' + bot_fmtNum(it[3]) } });
+      applied++; sumOld += it[2]; sumNew += it[3];
+    });
+    if (patches.length) bot_patchOrders(patches);
+  });
+  bot_pendingDrop(parts[1]);
+  bot_answerCb(ctx.cb.id, 'Готово');
+  bot_edit(ctx.chatId, ctx.msgId, '✅ <b>' + bot_esc(p.type) + '</b>: змінено рядків — ' + applied + (skipped ? ', пропущено (змінились відтоді) — ' + skipped : '') +
+    '\n' + bot_fmtMoney(bot_round2(sumOld)) + ' → ' + bot_fmtMoney(bot_round2(sumNew)) + '. Рядки мають примітку «Ціна змінена /reprice».');
 }
 
 function bot_priceCallback(parts, ctx) {

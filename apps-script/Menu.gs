@@ -12,6 +12,7 @@ var BOT_COMMANDS_ = [
   { command: 'disputes', description: 'Відкладені спірні ТТН' },
   { command: 'files', description: 'Папка з файлами виробництва' },
   { command: 'price', description: 'Чинні ціни / нова ціна' },
+  { command: 'reprice', description: 'Перерахувати неоплачені за новою ціною' },
   { command: 'report', description: 'Ранковий звіт зараз' },
   { command: 'month', description: 'Місячний звіт' }
 ];
@@ -50,12 +51,13 @@ function bot_alert_(title, text) { bot_ui_().alert(title, text, bot_ui_().Button
 // ---------- тригер і вмикання ----------
 
 function bot_removeTriggers() {
-  ScriptApp.getProjectTriggers().forEach(function (t) { if (t.getHandlerFunction() === 'bot_poll') ScriptApp.deleteTrigger(t); });
+  ScriptApp.getProjectTriggers().forEach(function (t) { var h = t.getHandlerFunction(); if (h === 'bot_poll' || h === 'bot_watchdog') ScriptApp.deleteTrigger(t); });
 }
 
 function bot_installTrigger() {
   bot_removeTriggers();
   ScriptApp.newTrigger('bot_poll').timeBased().everyMinutes(1).create();
+  ScriptApp.newTrigger('bot_watchdog').timeBased().everyMinutes(10).create();       // сторож: попереджає, якщо бот замовк
 }
 
 /** Вмикає бота: прибирає вебхук, реєструє команди, ставить тригер «щохвилини». Повертає @username. */
@@ -193,6 +195,8 @@ function bot_healthChecks() {
   var last = Number(bot_prop(BOT_PROP.LAST_POLL_TS) || 0);
   var age = last ? Math.round((Date.now() - last) / 60000) : null;
   add(age !== null && age <= 3, age === null ? 'Бот ще не опитував Telegram' : 'Останнє опитування: ' + age + ' хв тому');
+  var wd = ScriptApp.getProjectTriggers().filter(function (t) { return t.getHandlerFunction() === 'bot_watchdog'; }).length;
+  add(wd >= 1 || String(bot_setting('WATCHDOG_MINUTES', '15')) === '0', wd >= 1 ? 'Сторож (попередження, якщо бот замовк) працює' : 'Сторожа немає — натисніть «Увімкнути бота»');
   add(bot_ownerIds().length > 0, bot_ownerIds().length ? 'Власник: ' + bot_ownerIds().join(', ') : 'Власника немає — напишіть боту /start');
   add(!!bot_setting('GROUP_CHAT_ID') && bot_setting('ORDERS_THREAD_ID') !== '', 'Гілка замовлень (/bind orders): ' + (bot_setting('ORDERS_THREAD_ID') !== '' ? 'задано' : 'не задано'));
   add(!!bot_setting('GROUP_CHAT_ID') && bot_setting('REPORT_THREAD_ID') !== '', 'Гілка звіту (/bind report): ' + (bot_setting('REPORT_THREAD_ID') !== '' ? 'задано' : 'не задано'));

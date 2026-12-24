@@ -367,6 +367,45 @@ function bot_priceFor(priceRows, type, date, today) {
   return best ? Number(best.price) : null;
 }
 
+// Окремий рядок прайсу «Тип (спереду і позаду)» діє для замовлень із принтом і спереду, і позаду
+var BOT_PLACEMENT_BOTH_SUFFIX_ = ' (спереду і позаду)';
+
+function bot_isVariantPriceType_(t) {
+  var s = String(t || '');
+  return s.length > BOT_PLACEMENT_BOTH_SUFFIX_.length && s.slice(-BOT_PLACEMENT_BOTH_SUFFIX_.length) === BOT_PLACEMENT_BOTH_SUFFIX_;
+}
+
+/** Ціна для замовлення з урахуванням розміщення принта (за відсутності варіанта — звичайна ціна типу). */
+function bot_priceForOrder(priceRows, type, placement, date, today) {
+  if (placement === 'Спереду і позаду') {
+    var v = bot_priceFor(priceRows, type + BOT_PLACEMENT_BOTH_SUFFIX_, date, today);
+    if (v !== null) return v;
+  }
+  return bot_priceFor(priceRows, type, date, today);
+}
+
+/**
+ * Що змінить «/reprice Тип»: лише неоплачені рядки «В роботі» цього типу з датою замовлення, без звірки.
+ * @return {items:[{row,no,old,neu}], oldSum, newSum, delta, skipped:{noPrice,same,noDate}, truncated}
+ */
+function bot_planReprice(orders, priceRows, type, today, limit) {
+  var items = [], skipped = { noPrice: 0, same: 0, noDate: 0 };
+  orders.forEach(function (o) {
+    if (o.type !== type || o.status !== 'В роботі' || o.paid === 'Оплачено' || o.paid === 'Спірна' || o.recon) return;
+    if (!bot_isDate(o.date)) { skipped.noDate++; return; }
+    var np = bot_priceForOrder(priceRows, o.type, o.placement, o.date, today);
+    if (np === null) { skipped.noPrice++; return; }
+    var old = Number(o.cost) || 0;
+    if (Math.abs(np - old) < 0.005) { skipped.same++; return; }
+    items.push({ row: o._row, no: o.no, old: old, neu: np });
+  });
+  var cap = limit || 300, truncated = items.length > cap;
+  if (truncated) items = items.slice(0, cap);
+  var oldSum = 0, newSum = 0;
+  items.forEach(function (i) { oldSum += i.old; newSum += i.neu; });
+  return { items: items, oldSum: bot_round2(oldSum), newSum: bot_round2(newSum), delta: bot_round2(newSum - oldSum), skipped: skipped, truncated: truncated };
+}
+
 /** Чинні ціни на сьогодні: [{type, price, from}] */
 function bot_currentPrices(priceRows, today) {
   var types = [];

@@ -97,6 +97,10 @@ function bot_react(chatId, messageId, emoji) {
 
 function bot_sendToOwners(text, opts) {
   bot_ownerIds().forEach(function (id) { bot_send(id, text, opts); });
+  // «глядачі» (VIEWER_IDS) отримують ті самі технічні повідомлення, але без кнопок-дій
+  var plain = {};
+  Object.keys(opts || {}).forEach(function (k) { if (k !== 'keyboard') plain[k] = opts[k]; });
+  bot_viewerIds().forEach(function (id) { bot_send(id, text, plain); });
 }
 
 /** Звичайні повідомлення, довші за ліміт, надсилаємо кількома. */
@@ -288,6 +292,10 @@ function bot_onMessage(msg, edited) {
       bot_send(chat.id, '👋 Вітаю! Ви — власник бота. Далі:\n1) додайте бота в групу виробництва;\n2) у гілці «Замовлення на клієнта» напишіть <code>/bind orders</code>;\n3) у гілці «Реєстри» — <code>/bind report</code>.\n\n' + bot_helpText());
       return;
     }
+    if (bot_isViewer(from.id)) {
+      if (!edited) bot_send(chat.id, 'ℹ️ У вас доступ до технічних повідомлень і звітів. Команди й кнопки доступні лише власнику.');
+      return;
+    }
     if (!bot_isOwner(from.id)) { bot_log('УВАГА', 'чужий користувач', 'private ' + from.id + ' ' + (from.username || '')); return; }
     if (edited) return;
     if (msg.document) return bot_onDocument(msg);
@@ -358,6 +366,7 @@ function bot_helpText() {
     '• /disputes — відкладені спірні ТТН\n' +
     '• /files — папка з файлами виробництва\n' +
     '• /price — чинні ціни; /price Худі фліс 780 15.11.2026 — нова ціна\n' +
+    '• /reprice &lt;тип&gt; — перерахувати неоплачені замовлення за новою ціною\n' +
     '• /report — ранковий звіт зараз (тільки вам)\n' +
     '• /month — місячний звіт (/month 2026-08 — за вказаний місяць)\n' +
     '• /help — ця довідка';
@@ -375,6 +384,7 @@ function bot_onCommand(msg, c) {
     case 'disputes': return bot_cmdDisputes(chatId);
     case 'files': return bot_cmdFiles(chatId);
     case 'price': return bot_cmdPrice(chatId, c.arg);
+    case 'reprice': return bot_cmdReprice(chatId, c.arg);
     case 'report': return bot_cmdReport(chatId);
     case 'month': return bot_cmdMonth(chatId, c.arg);
     default: return bot_send(chatId, 'Не знаю такої команди. /help — що я вмію.');
@@ -442,6 +452,8 @@ function bot_onCallback(cb) {
         return bot_reconCallback(parts, ctx);
       case 'prcy': case 'prcn':
         return bot_priceCallback(parts, ctx);
+      case 'rpy': case 'rpn':
+        return bot_repriceCallback(parts, ctx);
       default:
         bot_answerCb(cb.id, 'Кнопка застаріла');
     }

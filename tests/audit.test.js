@@ -933,3 +933,165 @@ test('A51. Листівка (наша, 0 грн): тип «Листівка», �
   assert.equal(B.bot_normColor('мультиколір'), 'Мультиколір');
   assert.equal(B.bot_itemLabel('Листівка', 'Мультиколір'), 'Листівка Мультиколір');
 });
+
+// ---------- A52–A55: перерахунок цін, ціна за розміщенням ----------
+const D = (y, m, d) => B.bot_makeDate(y, m, d);
+const PR = [
+  { type: 'Худі фліс', price: 810, from: D(2026, 1, 1) },
+  { type: 'Худі фліс', price: 860, from: D(2026, 12, 4) },
+  { type: 'Зіп-худі', price: 890, from: D(2026, 1, 1) },
+  { type: 'Зіп-худі (спереду і позаду)', price: 920, from: D(2026, 1, 1) }
+];
+const ord = (o) => Object.assign({ no: 1, type: 'Худі фліс', placement: 'Позаду', cost: 810, status: 'В роботі', paid: 'Не оплачено', recon: '', date: D(2026, 12, 5), note: '', _row: 2 }, o);
+
+test('A52. Ціна за розміщенням: «спереду і позаду» бере окремий рядок прайсу, інакше — звичайну ціну', () => {
+  assert.equal(B.bot_priceForOrder(PR, 'Зіп-худі', 'Позаду', D(2026, 12, 5), D(2026, 12, 5)), 890);
+  assert.equal(B.bot_priceForOrder(PR, 'Зіп-худі', 'Спереду і позаду', D(2026, 12, 5), D(2026, 12, 5)), 920);
+  assert.equal(B.bot_priceForOrder(PR, 'Худі фліс', 'Спереду і позаду', D(2026, 12, 5), D(2026, 12, 5)), 860, 'немає варіанта → звичайна ціна');
+  assert.equal(B.bot_priceForOrder(PR, 'Футболка', 'Позаду', D(2026, 12, 5), D(2026, 12, 5)), null, 'типу немає → null, а не 0');
+  assert.equal(B.bot_isVariantPriceType_('Зіп-худі (спереду і позаду)'), true);
+  assert.equal(B.bot_isVariantPriceType_('Зіп-худі'), false);
+});
+
+test('A53. /reprice: план змінює лише неоплачені «В роботі» рядки цього типу з датою; оплачені, спірні, зі звіркою, без дати не чіпає', () => {
+  const orders = [
+    ord({ _row: 2, no: 1 }),                                             // змінити 810 → 860
+    ord({ _row: 3, no: 2, date: D(2026, 11, 20) }),                      // замовлено до 04.12 → ціна 810, вже так
+    ord({ _row: 4, no: 3, paid: 'Оплачено' }),
+    ord({ _row: 5, no: 4, paid: 'Спірна' }),
+    ord({ _row: 6, no: 5, recon: 'З-2026-12-01-1' }),
+    ord({ _row: 7, no: 6, status: 'Скасовано', cost: 0 }),
+    ord({ _row: 8, no: 7, date: '' }),
+    ord({ _row: 9, no: 8, type: 'Футболка' }),
+    ord({ _row: 10, no: 9, cost: 0 })                                    // порожня собівартість → теж виправляється
+  ];
+  const r = plain(B.bot_planReprice(orders, PR, 'Худі фліс', D(2026, 12, 10), 300));
+  assert.deepEqual(r.items.map(i => i.no), [1, 9]);
+  assert.equal(r.oldSum, 810); assert.equal(r.newSum, 1720); assert.equal(r.delta, 910);
+  assert.deepEqual(r.skipped, { noPrice: 0, same: 1, noDate: 1 });
+  const cap = plain(B.bot_planReprice(orders, PR, 'Худі фліс', D(2026, 12, 10), 1));
+  assert.equal(cap.items.length, 1); assert.equal(cap.truncated, true);
+});
+
+test('A54. /reprice наскрізно: попередній перегляд → «Так» → лише потрібні рядки; повторний тап нічого не дублює; змінений за цей час рядок пропускається', () => {
+  const env = fresh();
+  env.ctx.bot_setSetting('OWNER_IDS', String(OWNER));
+  const mk = (no, over) => env.ctx.bot_appendOrderRow(Object.assign({ no, date: D(2026, 12, 5), print: 'P' + no, type: 'Худі фліс', color: 'Чорний', size: 'M', placement: 'Позаду', prints: 1,
+    ttn: '2045159000' + String(1000 + no), cost: 810, status: 'В роботі', paid: 'Не оплачено' }, over || {}), []);
+  mk(3001); mk(3002); mk(3003, { paid: 'Оплачено', recon: 'З-1', paidDate: D(2026, 12, 6) });
+  const sh = env.sheet('Прайс'); const last = sh.getLastRow();
+  sh.getRange(last + 1, 1, 1, 3).setValues([['Худі фліс', 860, D(2026, 12, 4)]]);
+  env.update(priv('/reprice Худі фліс')); env.poll();
+  const msg = env.lastSent();
+  assert.match(msg.text, /2<\/b> неоплачених|<b>2<\/b>/); assert.match(msg.text, /3001/);
+  const yes = msg.reply_markup.inline_keyboard[0][0].callback_data;
+  // між показом і підтвердженням власник вручну виправив одну собівартість
+  const rowOf = no => O(env).find(o => o.no === no)._row;
+  env.ctx.bot_patchOrders([{ row: rowOf(3002), fields: { cost: 700 } }]);
+  env.update(cb(yes, msg.message_id)); env.poll();
+  const after = no => O(env).find(o => o.no === no);
+  assert.equal(after(3001).cost, 860); assert.match(after(3001).note, /\/reprice/);
+  assert.equal(after(3002).cost, 700, 'змінений вручну після показу — пропущено');
+  assert.equal(after(3003).cost, 810, 'оплачений не чіпаємо');
+  const edits = env.tg.sent.filter(s => /змінено рядків — 1/.test(s.text || ''));
+  env.update(cb(yes, msg.message_id)); env.poll();                                   // повторний тап
+  assert.equal(after(3001).cost, 860); assert.equal(after(3001).note.split('/reprice').length, 2, 'примітка не дублюється');
+});
+
+test('A55. Замовлення «Зіп-худі», принт спереду і позаду, отримує 920, а лише спина — 890; тип-варіант не потрапляє у випадний список', () => {
+  const env = fresh();
+  const sh = env.sheet('Прайс'); let last = sh.getLastRow();
+  sh.getRange(last + 1, 1, 2, 3).setValues([['Зіп-худі', 890, D(2026, 1, 1)], ['Зіп-худі (спереду і позаду)', 920, D(2026, 1, 1)]]);
+  env.ctx.bot_syncTypeList();
+  const list = env.rows('Довідники').map(r => r[0]).filter(Boolean);
+  assert.ok(list.includes('Зіп-худі')); assert.ok(!list.some(t => /спереду і позаду/.test(t)));
+  env.update(gmsg('3101. Принт Audi\nЗіп-худі чорне\nL\nПринт спереду і позаду\n20451590003101')); env.poll();
+  env.update(gmsg('3102. Принт BMW\nЗіп-худі чорне\nL\nПринт позаду\n20451590003102')); env.poll();
+  const g = no => O(env).find(o => o.no === no);
+  assert.equal(g(3101).placement, 'Спереду і позаду'); assert.equal(g(3101).cost, 920);
+  assert.equal(g(3102).cost, 890);
+});
+
+test('A56. VIEWER_IDS: глядач отримує технічні повідомлення й звіти без кнопок, але команди й кнопки йому недоступні; власник не дублюється', () => {
+  const VIEW = 777;
+  const env = fresh();
+  env.ctx.bot_setSetting('VIEWER_IDS', VIEW + ',' + OWNER);          // власник у списку глядачів ігнорується
+  assert.deepEqual(plain(env.ctx.bot_viewerIds()), [String(VIEW)]);
+  env.ctx.bot_sendToOwners('⚠️ тест технічного повідомлення', { keyboard: { inline_keyboard: [[{ text: 'X', callback_data: 'x' }]] } });
+  assert.equal(env.sentTo(OWNER).filter(s => /тест технічного/.test(s.text)).length, 1, 'власнику — один раз');
+  const v = env.sentTo(VIEW).filter(s => /тест технічного/.test(s.text));
+  assert.equal(v.length, 1); assert.equal(v[0].reply_markup, undefined, 'кнопок глядачу немає');
+  // команда від глядача — не виконується, у відповідь коротке пояснення
+  env.update({ message: { message_id: ++mid, date: 1, chat: { id: VIEW, type: 'private' }, from: { id: VIEW, first_name: 'Ігнат' }, text: '/borg' } }); env.poll();
+  assert.ok(env.sentTo(VIEW).some(s => /лише власнику/.test(s.text)));
+  assert.ok(!env.sentTo(VIEW).some(s => /Борг/.test(s.text)), 'дані боргу глядачу не показуємо');
+  // кнопка від глядача не працює (оплата недоступна)
+  const before = JSON.stringify(env.rows('Оплати'));
+  env.update({ callback_query: { id: 'cbv' + (++mid), from: { id: VIEW, first_name: 'Ігнат' }, message: { message_id: 1, chat: { id: VIEW } }, data: 'payy|abc' } }); env.poll();
+  assert.equal(JSON.stringify(env.rows('Оплати')), before);
+});
+
+test('A57. Рішення про резервну копію: лише в нічне вікно, не частіше за ~тиждень, вимикається; старі копії понад 8 — у смітник, нова й чужі файли — ні', () => {
+  const H = 3600000, DAY = 86400000, now = Date.UTC(2026, 11, 28, 1, 0, 0);
+  assert.equal(B.bot_backupDue(now, 0, 3, true), true, 'ще не робили → робимо');
+  assert.equal(B.bot_backupDue(now, 0, 12, true), false, 'удень не робимо');
+  assert.equal(B.bot_backupDue(now, 0, 6, true), false, 'вікно закрите о 06:00');
+  assert.equal(B.bot_backupDue(now, now - 3 * DAY, 4, true), false, 'минуло лише 3 доби');
+  assert.equal(B.bot_backupDue(now, now - 7 * DAY, 4, true), true);
+  assert.equal(B.bot_backupDue(now, now - 7 * DAY, 4, false), false, 'вимкнено налаштуванням');
+  const files = Array.from({ length: 10 }, (_, i) => ({ id: 'f' + i, created: i * DAY }));   // f9 — найновіша
+  const trash = B.bot_backupsToTrash(files, 8, 'f9');
+  assert.equal(trash.length, 2, '9 старих + нова: лишаємо 7 старих + нову = 8'); assert.ok(!trash.includes('f9')); assert.deepEqual(plain(trash).sort(), ['f0', 'f1']);
+  assert.deepEqual(plain(B.bot_backupsToTrash(files.slice(0, 3), 8, 'zzz')), [], 'мало копій — нічого не чіпаємо');
+});
+
+test('A58. Резервна копія наскрізно: копія створюється в папці бекапів, старіші понад 8 трашаться, час спроби фіксується, збій не повторюється щохвилини й повідомляє власника', () => {
+  const env = fresh();
+  const trashed = [], copies = [];
+  let fail = false;
+  const mkFile = (id, name, created) => ({ getId: () => id, getName: () => name, getDateCreated: () => new Date(created), setTrashed: () => { trashed.push(id); } });
+  const existing = Array.from({ length: 9 }, (_, i) => mkFile('old' + i, 'Бекап Монокло 2026-1' + i, Date.UTC(2026, 0, 1 + i)));
+  existing.push(mkFile('other', 'Чужий файл', 0));
+  const folder = { getId: () => 'FOLD', getFiles: () => { const all = existing.concat(copies); let i = 0; return { hasNext: () => i < all.length, next: () => all[i++] }; }, createFolder: () => folder };
+  env.ctx.DriveApp = {
+    getFolderById: () => folder, getRootFolder: () => folder,
+    getFileById: (id) => id === 'old0' ? existing[0] : ({ getParents: () => ({ hasNext: () => false }), makeCopy: (name) => { if (fail) throw new Error('Drive квота'); const c = mkFile('new1', name, Date.UTC(2026, 11, 28)); copies.push(c); return c; }, setTrashed: () => { trashed.push(id); } })
+  };
+  env.ctx.bot_setSetting('BACKUP_FOLDER_ID', 'FOLD');
+  env.setNow('2026-12-28T01:30:00Z');                                      // 03:30 за Києвом
+  env.ctx.bot_backupTick_(env.ctx.Date.now());
+  assert.equal(copies.length, 1); assert.match(copies[0].getName(), /^Бекап Монокло 2026-12-28$/);
+  assert.equal(trashed.filter(x => x.startsWith('old')).length, 2, '9 старих + нова = 10 → 2 зайві');
+  assert.ok(!trashed.includes('other') && !trashed.includes('new1'));
+  env.ctx.bot_backupTick_(env.ctx.Date.now());                                     // наступної хвилини — вже не робимо
+  assert.equal(copies.length, 1);
+  // збій: час спроби зсувається на ~добу, власник попереджений
+  env.props.LAST_BACKUP_TS = String(env.ctx.Date.now() - 8 * 86400000);
+  fail = true; env.ctx.bot_backupTick_(env.ctx.Date.now());
+  assert.ok(env.sentTo(OWNER).some(s => /резервну копію/.test(s.text)));
+  const n = env.sentTo(OWNER).length; env.ctx.bot_backupTick_(env.ctx.Date.now());
+  assert.equal(env.sentTo(OWNER).length, n, 'збій не повторюється щохвилини');
+});
+
+test('A59. «Сторож»: мовчання бота → одне попередження; поки мовчить — без повторів; після відновлення — одне «знову працює»; вимикається', () => {
+  assert.equal(B.bot_watchdogDecide(20, 15, ''), 'alert');
+  assert.equal(B.bot_watchdogDecide(30, 15, '123'), '', 'вже попередили');
+  assert.equal(B.bot_watchdogDecide(2, 15, '123'), 'recovered');
+  assert.equal(B.bot_watchdogDecide(7, 15, '123'), '', 'ще не оговтався');
+  assert.equal(B.bot_watchdogDecide(99, 0, ''), '', '0 = вимкнено');
+  const env = fresh();
+  env.setNow('2026-12-28T10:00:00Z');
+  env.props.BOT_ENABLED = '1';
+  env.props.LAST_POLL_TS = String(env.ctx.Date.now() - 3 * 60000);
+  env.ctx.bot_watchdog();
+  assert.equal(env.sentTo(OWNER).length, 0, 'живий бот — тиша');
+  env.props.LAST_POLL_TS = String(env.ctx.Date.now() - 25 * 60000);
+  env.ctx.bot_watchdog(); env.ctx.bot_watchdog();
+  assert.equal(env.sentTo(OWNER).filter(s => /не опитував/.test(s.text)).length, 1, 'одне попередження');
+  env.props.LAST_POLL_TS = String(env.ctx.Date.now() - 60000);
+  env.ctx.bot_watchdog(); env.ctx.bot_watchdog();
+  assert.equal(env.sentTo(OWNER).filter(s => /знову працює/.test(s.text)).length, 1);
+  env.props.BOT_ENABLED = '0'; env.props.LAST_POLL_TS = String(env.ctx.Date.now() - 99 * 60000);
+  env.ctx.bot_watchdog();
+  assert.equal(env.sentTo(OWNER).filter(s => /не опитував/.test(s.text)).length, 1, 'вимкнений бот не лякає');
+});

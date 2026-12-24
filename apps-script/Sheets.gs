@@ -72,6 +72,17 @@ function bot_ownerIds() {
 
 function bot_isOwner(userId) { return bot_ownerIds().indexOf(String(userId)) >= 0; }
 
+/** «Лише читання»: отримують технічні повідомлення й звіти, але не можуть керувати ботом. */
+function bot_viewerIds() {
+  var owners = bot_ownerIds();
+  return String(bot_setting('VIEWER_IDS')).split(/[,\s;]+/).filter(function (id) { return id && owners.indexOf(id) < 0; });
+}
+
+function bot_isViewer(userId) { return bot_viewerIds().indexOf(String(userId)) >= 0; }
+
+/** Кому йдуть технічні повідомлення: власники, потім глядачі. */
+function bot_notifyIds() { return bot_ownerIds().concat(bot_viewerIds()); }
+
 // ---------- лог ----------
 
 /** Прибирає з тексту токен Telegram і ключ НП (помилки UrlFetch містять URL із токеном). */

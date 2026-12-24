@@ -124,6 +124,7 @@ var BOT_NO_SIZE_TYPES = ['Шкарпетки короткі', 'Шкарпетк�
 // ---- Налаштування (аркуш «Налаштування»): [параметр, значення за замовчуванням, пояснення] ----
 var BOT_DEFAULT_SETTINGS = [
   ['OWNER_IDS', '', 'ID власників у Telegram (через кому). Заповнюється, коли власник напише боту /start'],
+  ['VIEWER_IDS', '', 'ID Telegram тих, хто лише отримує технічні повідомлення й звіти (через кому); команд і кнопок вони не мають'],
   ['GROUP_CHAT_ID', '', 'ID групи з виробництвом (ставиться командою /bind)'],
   ['ORDERS_THREAD_ID', '', 'ID гілки «Замовлення на клієнта» (/bind orders)'],
   ['REPORT_THREAD_ID', '', 'ID гілки «Реєстри» (/bind report)'],
@@ -132,6 +133,9 @@ var BOT_DEFAULT_SETTINGS = [
   ['REPORT_WARN_DAYS', '4', 'У ранковий звіт потрапляють лише ТТН, не передані ця кількість днів і більше'],
   ['STORAGE_WARN_DAYS', '4', 'Скільки днів посилка чекає на відділенні, щоб потрапити у звіт власнику'],
   ['NP_SENDER_PHONE', '', 'Телефон відправника (необов\'язково): тоді НП повертає ім\'я і телефон отримувача'],
+  ['BACKUP', 'так', 'Щотижнева резервна копія таблиці на Диск (папка «Монокло — бекапи», зберігається 8 останніх): так / ні'],
+  ['BACKUP_FOLDER_ID', '', 'ID папки з резервними копіями (створюється автоматично)'],
+  ['WATCHDOG_MINUTES', '15', 'Через скільки хвилин мовчання бота (не опитує Telegram) надіслати попередження власнику; 0 — вимкнути'],
   ['MONTHLY_REPORT', 'так', 'Місячний звіт 1-го числа: так / ні'],
   ['REACTIONS', 'так', 'Ставити реакцію 👌 на прийняте замовлення: так / ні'],
   ['ARCHIVE_FOLDER_ID', '', 'ID папки Google Диска з файлами виробництва (створюється автоматично)'],
@@ -167,7 +171,9 @@ var BOT_PROP = {
   PENDING_INPUT: 'PENDING_INPUT',
   ENABLED: 'BOT_ENABLED',
   BOT_USERNAME: 'BOT_USERNAME',
-  IMPORT_NP_QUEUE: 'IMPORT_NP_QUEUE'
+  IMPORT_NP_QUEUE: 'IMPORT_NP_QUEUE',
+  LAST_BACKUP_TS: 'LAST_BACKUP_TS',
+  WATCHDOG_ALERT: 'WATCHDOG_ALERT'
 };
 
 var BOT_ALLOWED_UPDATES = ['message', 'edited_message', 'callback_query', 'my_chat_member'];

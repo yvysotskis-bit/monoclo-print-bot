@@ -135,7 +135,7 @@ function bot_setupPrice_() {
 /** Список «Тип речі» в «Довідниках» — звичайні значення з аркуша «Прайс» (без формул, щоб не було #ERROR!). */
 function bot_syncTypeList() {
   var types = [];
-  bot_readPriceRows().forEach(function (r) { if (types.indexOf(r.type) < 0) types.push(r.type); });
+  bot_readPriceRows().forEach(function (r) { if (!bot_isVariantPriceType_(r.type) && types.indexOf(r.type) < 0) types.push(r.type); });   // «Тип (спереду і позаду)» — лише ціна, не окремий тип
   var sh = bot_sheet(BOT_SHEETS.lists);
   sh.getRange(2, 1, 39, 1).clearContent();
   if (types.length) sh.getRange(2, 1, types.length, 1).setValues(types.map(function (t) { return [t]; }));

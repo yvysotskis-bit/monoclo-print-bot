@@ -255,6 +255,30 @@ function bot_buildMonthReport(cur, prev) {
   return L.join('\n');
 }
 
+// ---------- резервні копії й «сторож» (чисті рішення) ----------
+
+/** Пора робити тижневу копію: ввімкнено, пройшло ≥ 6,8 доби від попередньої, нічне вікно 03:00–06:00 за Києвом. */
+function bot_backupDue(nowMs, lastTs, kyivHour, enabled) {
+  if (!enabled) return false;
+  if (kyivHour < 3 || kyivHour >= 6) return false;
+  return !lastTs || nowMs - lastTs >= 6.8 * 86400000;
+}
+
+/** Які копії відправити в смітник: усі, крім `keep` найновіших (і крім щойно створеної). files: [{id, created}] */
+function bot_backupsToTrash(files, keep, justCreatedId) {
+  var sorted = files.filter(function (f) { return f.id !== justCreatedId; }).sort(function (a, b) { return b.created - a.created; });
+  var room = Math.max(keep - 1, 0);                         // одне місце займає нова копія
+  return sorted.slice(room).map(function (f) { return f.id; });
+}
+
+/** Рішення «сторожа»: 'alert' (мовчить ≥ limit хв, ще не попереджали), 'recovered' (знову живий) або ''. */
+function bot_watchdogDecide(ageMin, limitMin, alerted) {
+  if (!limitMin) return '';
+  if (ageMin >= limitMin && !alerted) return 'alert';
+  if (ageMin < 5 && alerted) return 'recovered';
+  return '';
+}
+
 /** Рядок для аркуша «Місячні звіти» (порядок = BOT_MONTHLY_COLS). */
 function bot_monthlyRow(cur) {
   var s = cur.speed;
