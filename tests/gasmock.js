@@ -127,7 +127,8 @@ function newEnv(opts) {
     }
   };
 
-  const folder = { getId: () => 'folder-1', createFile: (b) => { files.created.push(b); return { getUrl: () => 'https://drive.example/file/' + files.created.length, getName: () => b.name }; }, getFoldersByName: () => ({ hasNext: () => false }), createFolder: () => folder };
+  const folder = { getId: () => 'folder-1', createFile: (b) => { files.created.push(b); return { getUrl: () => 'https://drive.example/file/' + files.created.length, getName: () => b.name }; }, getFoldersByName: () => ({ hasNext: () => false }), createFolder: () => folder,
+    getFiles: () => { const it = (files.copies || []).filter(f => !f.trashed); let i = 0; return { hasNext: () => i < it.length, next: () => it[i++] }; } };
   const g = {
     console, Date, Math, JSON, Number, String, Object, Array, RegExp, isNaN, isFinite, parseInt, parseFloat, Error, Set, Map,
     SpreadsheetApp: {
@@ -147,7 +148,7 @@ function newEnv(opts) {
       parseCsv: (t, d) => t.trim().split('\n').map(l => l.split(d || ','))
     },
     Session: noop(), Logger: { log() {} }, MimeType: { GOOGLE_SHEETS: 'sheet' },
-    DriveApp: { getFileById: (id) => ({ getParents: () => ({ hasNext: () => false }), getBlob: () => ({ getDataAsString: () => { if (!(opts.driveFiles || {})[id]) throw new Error('Немає доступу до файлу ' + id); return opts.driveFiles[id]; } }) }), getRootFolder: () => folder, getFolderById: () => folder },
+    DriveApp: { getFileById: (id) => ({ makeCopy: (name) => { files.copies = files.copies || []; if (opts.copyFails) throw new Error('Drive: ліміт'); const f = { name, trashed: false, getName: () => name, setTrashed(v) { f.trashed = v; } }; files.copies.push(f); return f; }, getParents: () => ({ hasNext: () => false }), getBlob: () => ({ getDataAsString: () => { if (!(opts.driveFiles || {})[id]) throw new Error('Немає доступу до файлу ' + id); return opts.driveFiles[id]; } }) }), getRootFolder: () => folder, getFolderById: () => folder },
     ScriptApp: { getProjectTriggers: () => [], newTrigger: () => noop(), deleteTrigger() {} }
   };
   g.SpreadsheetApp.getUi = () => ({ alert() {}, prompt: () => noop(), createMenu: () => noop(), Button: {}, ButtonSet: {} });

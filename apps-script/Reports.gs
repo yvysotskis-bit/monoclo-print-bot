@@ -63,6 +63,9 @@ function bot_tickScheduled(startedMs) {
   try { bot_ttnProcess(); } catch (e) { bot_log('ПОМИЛКА', 'описи ТТН', e.message); }
   if (hasNp) { try { bot_registryTick(now, minutes, today); } catch (e) { bot_log('ПОМИЛКА', 'реєстр (планувальник)', e.message); } }
 
+  // 3в) тижнева резервна копія таблиці
+  try { bot_weeklyBackup_(now, minutes); } catch (e) { bot_log('ПОМИЛКА', 'резервна копія', e.message); }
+
   // 4) ранковий звіт
   if (dayOk && minutes >= reportMin && bot_prop(BOT_PROP.LAST_REPORT_DATE) !== today) {
     var done = bot_sendMorningReport();
@@ -81,6 +84,36 @@ function bot_tickScheduled(startedMs) {
       try { bot_sendMonthly_(id, prev.y, prev.m, true); } catch (e) { allOk = false; bot_log('ПОМИЛКА', 'місячний звіт', e.message); }
     });
     if (allOk) bot_setProp(BOT_PROP.LAST_MONTH_REPORT, bot_monthKey(now));
+  }
+}
+
+
+// ---------- щотижнева резервна копія таблиці ----------
+
+var BOT_BACKUP_PREFIX_ = 'Копія таблиці MS — ';
+var BOT_BACKUP_KEEP_ = 8;
+
+/**
+ * Раз на 7 днів (після 03:00 за Києвом) робить копію цієї таблиці в папку архіву на Диску; лишає останні 8, старіші бота-копії — у кошик.
+ * Вимкнути: налаштування BACKUP_WEEKLY = ні. Час спроби фіксуємо ДО копіювання: збій не повторюється щохвилини.
+ */
+function bot_weeklyBackup_(now, minutes) {
+  if (String(bot_setting('BACKUP_WEEKLY', 'так')).toLowerCase() === 'ні') return;
+  if (minutes < 180) return;
+  var last = Number(bot_prop('LAST_BACKUP_TS') || 0);
+  if (Date.now() - last < 7 * 86400000 - 3600000) return;
+  bot_setProp('LAST_BACKUP_TS', Date.now());
+  try {
+    var folder = bot_archiveFolder_(), name = BOT_BACKUP_PREFIX_ + bot_dayKey(now);
+    DriveApp.getFileById(bot_ss().getId()).makeCopy(name, folder);
+    var copies = [], it = folder.getFiles();
+    while (it.hasNext()) { var f = it.next(); if (String(f.getName()).indexOf(BOT_BACKUP_PREFIX_) === 0) copies.push(f); }
+    copies.sort(function (a, b) { return a.getName() < b.getName() ? 1 : (a.getName() > b.getName() ? -1 : 0); });
+    copies.slice(BOT_BACKUP_KEEP_).forEach(function (f) { f.setTrashed(true); });
+    bot_log('ІНФО', 'резервна копія', name);
+  } catch (e) {
+    bot_log('ПОМИЛКА', 'резервна копія', String(e && e.message || e));
+    bot_sendToOwners('⚠️ Не вдалося зробити тижневу копію таблиці: ' + bot_esc(String(e && e.message || e)) + '\nМожна вручну: Файл → Створити копію.');
   }
 }
 

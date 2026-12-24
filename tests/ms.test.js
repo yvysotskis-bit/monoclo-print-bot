@@ -1010,3 +1010,23 @@ test('Старі рядки «Помилка НП: already printed» / «не з
   assert.ok(!/already printed|не знайшла ТТН/.test(msg), msg);
   assert.ok(/якась інша помилка/.test(msg), msg);
 });
+
+test('Оплати: коментар у дужках в кінці ігнорується; інший текст і порожні дужки — як раніше', () => {
+  const P = fresh().ctx.bot_parsePayText;
+  assert.equal(P('+17720 грн (з оптових юра)'), 17720); assert.equal(P('+5000 (аванс)'), 5000); assert.equal(P('+4 798.87 грн'), 4798.87);
+  assert.equal(P('+17 600 готівка'), null); assert.equal(P('(+5000)'), null); assert.equal(P('+ (коментар)'), null);
+});
+
+test('Резервна копія таблиці: раз на 7 днів після 03:00, лишає 8 останніх, збій не повторюється щохвилини й повідомляє власника', () => {
+  const env = fresh(); const c = env.ctx;
+  const at = (iso) => { env.setNow(iso); c.bot_weeklyBackup_(new Date(), c.bot_kyivParts(new Date()).h * 60 + c.bot_kyivParts(new Date()).mi); };
+  at('2026-10-07T00:30:00Z');                                                                   // 03:30 за Києвом
+  assert.equal(env.files.copies.length, 1);
+  at('2026-10-07T00:31:00Z'); at('2026-10-10T00:30:00Z');                                       // ще рано
+  assert.equal(env.files.copies.length, 1);
+  for (let d = 0; d < 10; d++) { at(new Date(Date.parse('2026-10-14T00:30:00Z') + d * 7 * 86400000).toISOString()); }
+  assert.equal(env.files.copies.filter(f => !f.trashed).length, 8);                              // старі — у кошик
+  const e2 = newEnv({ copyFails: true }); e2.setup(); e2.ctx.bot_setSetting('OWNER_IDS', String(OWNER)); e2.props.TG_TOKEN = '123:ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+  e2.setNow('2026-10-07T00:30:00Z'); e2.ctx.bot_weeklyBackup_(new Date(), 210); e2.ctx.bot_weeklyBackup_(new Date(), 211);
+  assert.equal(e2.sentTo(OWNER).filter(s => /тижневу копію/.test(s.text)).length, 1);
+});
