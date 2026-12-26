@@ -18,7 +18,7 @@ function bot_tgRaw(method, payload) {
   var url = 'https://api.telegram.org/bot' + bot_token() + '/' + method;
   var opts = { method: 'post', contentType: 'application/json', payload: JSON.stringify(payload || {}), muteHttpExceptions: true };
   for (var attempt = 0; attempt < 3; attempt++) {
-    var resp = UrlFetchApp.fetch(url, opts);
+    var resp = bot_fetch_(url, opts);
     var body;
     try { body = JSON.parse(resp.getContentText()); } catch (e) { body = { ok: false, description: 'HTTP ' + resp.getResponseCode() }; }
     if (!body.ok && body.error_code === 429 && body.parameters && body.parameters.retry_after && body.parameters.retry_after <= 10) {
@@ -114,7 +114,7 @@ function bot_sendMany(chatId, parts, opts) {
 function bot_downloadFile(fileId, name) {
   var info = bot_tg('getFile', { file_id: fileId });
   var url = 'https://api.telegram.org/file/bot' + bot_token() + '/' + info.file_path;
-  var resp = UrlFetchApp.fetch(url, { muteHttpExceptions: true });
+  var resp = bot_fetch_(url, { muteHttpExceptions: true });
   if (resp.getResponseCode() !== 200) throw new Error('Не вдалося завантажити файл (' + resp.getResponseCode() + ')');
   return resp.getBlob().setName(name || 'file');
 }
@@ -260,6 +260,7 @@ function bot_poll() {
       try { bot_dsFastLoop_(started); } catch (e) { bot_log('ПОМИЛКА', 'швидкий цикл подачі', e.message); }
     }
   } finally {
+    try { bot_netFlush_(); } catch (e) { bot_log('ПОМИЛКА', 'лічильник запитів', e.message); }
     bot_delProp(BOT_PROP.POLL_LOCK_TS);
   }
 }
@@ -367,6 +368,7 @@ function bot_helpText() {
     '• /files — папка з файлами виробництва\n' +
     '• /price — чинні ціни; /price Худі фліс 780 15.11.2026 — нова ціна\n' +
     '• /reprice &lt;тип&gt; — перерахувати неоплачені замовлення за новою ціною\n' +
+    '• /manual — ручні замовлення: хто друкує (Саша / Валера / склад)\n' +
     '• /report — ранковий звіт зараз (тільки вам)\n' +
     '• /month — місячний звіт (/month 2026-08 — за вказаний місяць)\n' +
     '• /help — ця довідка';
@@ -385,6 +387,7 @@ function bot_onCommand(msg, c) {
     case 'files': return bot_cmdFiles(chatId);
     case 'price': return bot_cmdPrice(chatId, c.arg);
     case 'reprice': return bot_cmdReprice(chatId, c.arg);
+    case 'manual': return bot_cmdManual(chatId);
     case 'report': return bot_cmdReport(chatId);
     case 'month': return bot_cmdMonth(chatId, c.arg);
     default: return bot_send(chatId, 'Не знаю такої команди. /help — що я вмію.');
@@ -454,6 +457,8 @@ function bot_onCallback(cb) {
         return bot_priceCallback(parts, ctx);
       case 'rpy': case 'rpn':
         return bot_repriceCallback(parts, ctx);
+      case 'mn':
+        return bot_mnCallback(parts, ctx);
       default:
         bot_answerCb(cb.id, 'Кнопка застаріла');
     }

@@ -102,7 +102,7 @@ function bot_npPlanPatch(order, item, now) {
 function bot_npCall_(modelName, calledMethod, props) {
   var key = bot_prop(BOT_PROP.NP_KEY);
   if (!key) throw new Error('Не введено ключ API Нової пошти. Меню 🤖 Бот → Ввести ключ Нової пошти.');
-  var resp = UrlFetchApp.fetch('https://api.novaposhta.ua/v2.0/json/', {
+  var resp = bot_fetch_('https://api.novaposhta.ua/v2.0/json/', {
     method: 'post', contentType: 'application/json', muteHttpExceptions: true,
     payload: JSON.stringify({ apiKey: key, modelName: modelName, calledMethod: calledMethod, methodProperties: props })
   });
