@@ -1590,21 +1590,25 @@ function bot_onMessage(msg, edited) {
       if (!bot_isOwner(from.id)) return;
       return bot_cmdBind(msg, cmd.arg);
     }
+    var taken = false;                                                                // файл уже пішов у хаб з гілки дизайнера
     // гілка «Готові дизайни | Файли»: PNG → Принт-хаб, щоб шукати файли, яких немає на Диску (Юрій, 22.12)
     var dsChat = bot_setting('DESIGNS_CHAT_ID');
     if (dsChat && String(chat.id) === String(dsChat) && !edited) {
       var dsThread = String(bot_setting('DESIGNS_THREAD_ID') || '0');
-      if (dsThread === '0' || bot_threadOf(msg) === dsThread) bot_designsCapture_(msg);
+      if (dsThread === '0' || bot_threadOf(msg) === dsThread) { bot_designsCapture_(msg); taken = true; }
     }
     // гілка дизайнера «Індивідуалки | Файли»: файли → Принт-хаб (Юрій, 16.12)
     var indChat = bot_setting('IND_CHAT_ID');
     if (indChat && String(chat.id) === String(indChat)) {
       var indThread = String(bot_setting('IND_THREAD_ID') || '0');
-      if (!edited && (indThread === '0' || bot_threadOf(msg) === indThread)) bot_indCapture_(msg);
+      if (!edited && (indThread === '0' || bot_threadOf(msg) === indThread)) { bot_indCapture_(msg); taken = true; }
       if (String(indChat) !== String(bot_setting('GROUP_CHAT_ID'))) return;
     }
     var groupId = bot_setting('GROUP_CHAT_ID');
     if (!groupId || String(chat.id) !== String(groupId)) return;                       // чужа група
+    // файл друку, який людина виклала в групу виробництва → на Диск (Юрій, 26.12). Переслане від бота вже обрізане: оригінал на Диску є
+    var fwd = msg.forward_from || (msg.forward_origin && msg.forward_origin.sender_user) || {};
+    if (!edited && !from.is_bot && !fwd.is_bot && !taken) bot_designsCapture_(msg, true);
     var ordersThread = bot_setting('ORDERS_THREAD_ID');
     if (ordersThread === '' ) return;
     if (bot_threadOf(msg) !== String(ordersThread)) return;                            // інша гілка
@@ -5507,6 +5511,8 @@ function bot_hubReportDispatch_(order, mode, result, no, ttn, details, pkg, extr
     var row = { order_id: String(order.id), mode: mode, result: result, nos: String(no || ''), ttn: ttn || '',
       details: String(details || '').slice(0, 1500), items: bot_hubDispatchItems(order), at: new Date().toISOString() };
     if (bot_dsIsUrgent(order)) row.urgent = true;                 // черга хабу: термінові перші (22.12)
+    var crm = bot_crmRow_(order);
+    if (crm) row.crm = { state: crm.state };                      // уже передане людьми хаб не подає сам (26.12)
     if (pkg) row.package = pkg;                                   // для швидкої подачі хабом
     if (extra) Object.keys(extra).forEach(function (k) { row[k] = extra[k]; });
     bot_hub('post', '/api/dispatches', { rows: [row] });
@@ -5706,12 +5712,14 @@ function bot_dsTgMultipart_(method, payload) {
 
 /**
  * Кеш Telegram file_id оброблених файлів (Юрій, 16.12: пришвидшити подачу). Ключ містить час зміни файлу на Диску,
- * тож файл, замінений «на місці» (той самий ID), обробляється й завантажується заново.
+ * тож файл, замінений «на місці» (той самий ID), обробляється й завантажується заново. Своя ширина принта з хабу теж
+ * у ключі (26.12): змінили ширину — старий завантажений файл не годиться. Ширини невідомі — кеш не використовуємо.
  */
 function bot_dsTgKey_(fileId) {
-  var ts = 0;
+  var ts = 0, widths = bot_hubWidths_();
+  if (!widths) return '';
   try { ts = DriveApp.getFileById(fileId).getLastUpdated().getTime(); } catch (e) { return ''; }
-  return 'tgf_' + fileId + '_' + ts;
+  return 'tgf_' + fileId + '_' + ts + (widths[fileId] ? '_w' + widths[fileId] : '');
 }
 function bot_dsTgRemember_(key, msg) {
   var doc = msg && msg.document;
@@ -5867,6 +5875,7 @@ function bot_dispatchTick() {
   if (want('submit')) try { bot_dsSubmitFromHub_(); } catch (e) { bot_log('ПОМИЛКА', 'подача з Принт-хабу', e.message); }
   if (want('prepare')) try { bot_dsPrepareFromHub_(); } catch (e) { bot_log('ПОМИЛКА', 'підготовка з Принт-хабу', e.message); }
   if (want('uploads')) try { bot_hubUploadsTick_(); } catch (e) { bot_log('ПОМИЛКА', 'файли з Принт-хабу', e.message); }
+  if (p0 && p0.crm) try { bot_crmAskTick_(p0.crm); } catch (e) { bot_log('ПОМИЛКА', 'статуси KeyCRM для хабу', e.message); }
   if (want('jobs')) try { bot_hubFileJobsTick_(20000); } catch (e) { bot_log('ПОМИЛКА', 'перевірка файлів для Принт-хабу', e.message); }
   try { bot_dsCancelTick_(); } catch (e) { bot_log('ПОМИЛКА', 'скасовані після подачі', e.message); }
   try { bot_dsTtnTick_(); } catch (e) { bot_log('ПОМИЛКА', 'нова ТТН після подачі', e.message); }
@@ -6180,7 +6189,8 @@ function bot_hubMirrorTick_(force) {
   var orders = bot_readOrders();
   var ttns = orders.slice(-800).map(function (o) { return o.ttn; }).filter(Boolean);
   var r = bot_hub('post', '/api/mirror', { max_no: bot_dsNextNo(orders) - 1, ttns: ttns, owner_chat: String(bot_ownerIds()[0] || ''),
-    group_chat: String(bot_setting('GROUP_CHAT_ID') || ''), orders_thread: String(bot_setting('ORDERS_THREAD_ID') || ''), rich: bot_dsRichOn_() });
+    group_chat: String(bot_setting('GROUP_CHAT_ID') || ''), orders_thread: String(bot_setting('ORDERS_THREAD_ID') || ''), rich: bot_dsRichOn_(),
+    caps: ['width'] });                                             // хаб показує поле «Ширина», лише коли бот її враховує
   bot_setProp('HUB_MIRROR_STATE', last + '|' + Date.now());
   return r;
 }
@@ -6272,12 +6282,16 @@ function bot_indFlush_() {
 
 // ---------- «Готові дизайни | Файли» → хаб (Юрій, 22.12, ідея 3) ----------
 
-/** PNG-документ з гілки готових дизайнів → у чергу для хабу (пачкою в кінці опитування). */
-function bot_designsCapture_(msg) {
+/**
+ * PNG-документ з гілки готових дизайнів → у чергу для хабу (пачкою в кінці опитування).
+ * save — файл із групи виробництва: хаб покладе його на Диск, якщо такого там ще немає (Юрій, 26.12).
+ */
+function bot_designsCapture_(msg, save) {
   var f = bot_indFileInfo(msg);
   if (!f || f.kind !== 'document' || !(/\.png$/i.test(f.name || '') || /image\/png/i.test(f.mime || ''))) return;
   var q = [];
   try { q = JSON.parse(bot_prop('DESIGNS_QUEUE') || '[]'); } catch (e) { q = []; }
+  if (save) f.save = true;
   q.push(f);
   bot_setProp('DESIGNS_QUEUE', JSON.stringify(q.slice(-60)));
 }
@@ -6365,6 +6379,7 @@ function bot_dsTtnTick_() {
   var orders = bot_dsFetchUpdated_(since, now);
   if (!orders.length) return;
   var log = bot_dsReadLog_(now);
+  bot_crmPush_(orders.map(bot_crmRow_));
   try { bot_mnTick_(orders, log, now); } catch (e) { bot_log('ПОМИЛКА', 'облік ручної подачі', e.message); }
   bot_dsTtnChanges(log, orders, now, 3).forEach(function (c) {
     try { bot_dsTtnApply_(c); } catch (e) { bot_log('ПОМИЛКА', 'нова ТТН #' + c.orderId, e.message); }
@@ -6503,6 +6518,44 @@ function bot_mnHandled(order, doneId, readyId) {
   var st = Number(order && order.status_id);
   if (readyId && st === Number(readyId)) return false;
   return st === Number(doneId) || [3, 4, 5].indexOf(Number(order && order.status_group_id)) >= 0;
+}
+
+/**
+ * Стан замовлення в KeyCRM для черги Принт-хабу (Юрій, 26.12): 'передано' | 'виробництво' | 'доставка' | 'виконано' | 'скасовано' | ''.
+ * Хаб прибирає такі замовлення з черги, щоб їх не надрукували вдруге. Слова — спільний формат з хабом (src/state.js).
+ */
+function bot_crmState(order, doneId, readyId) {
+  if (Number(order && order.status_group_id) === 6) return 'скасовано';
+  if (!bot_mnHandled(order, doneId, readyId)) return '';
+  return { 3: 'виробництво', 4: 'доставка', 5: 'виконано' }[Number(order.status_id) === Number(doneId) ? 0 : Number(order.status_group_id)] || 'передано';
+}
+
+/** {id, state} для хабу; null — у замовленні немає статусу, судити ні з чого. */
+function bot_crmRow_(order) {
+  if (!order || !order.status_id) return null;
+  return { id: String(order.id), state: bot_crmState(order, Number(bot_setting('DISPATCH_DONE_STATUS_ID', '44')) || 44, bot_dsReadyStatusId_()) };
+}
+
+/** Стани в хаб одним запитом. Старий хаб (404) просто не знає цього шляху. */
+function bot_crmPush_(rows) {
+  rows = rows.filter(Boolean);
+  if (!rows.length || !bot_hubEnabled_()) return 0;
+  try { bot_hub('post', '/api/crm-state', { rows: rows }); return rows.length; }
+  catch (e) { if (!/HTTP 404/.test(e.message)) bot_log('УВАГА', 'статуси KeyCRM для хабу', e.message); return 0; }
+}
+
+/** Хаб питає про замовлення зі своєї черги (до 8 за хвилину, кожне не частіше ніж раз на 6 год). */
+function bot_crmAskTick_(ids) {
+  if (!ids || !ids.length || !bot_prop(BOT_DS_PROP_KEY)) return 0;
+  var rows = [];
+  for (var i = 0; i < ids.length && i < 8; i++) {
+    try { rows.push(bot_crmRow_(bot_kc('get', '/order/' + encodeURIComponent(ids[i])))); }
+    catch (e) {
+      if (!/HTTP 404/.test(e.message)) { bot_log('УВАГА', 'статус #' + ids[i] + ' для хабу', e.message); break; }
+      rows.push({ id: String(ids[i]), state: '' });              // видаленого замовлення щохвилини не перепитуємо; хаб лишає його людині
+    }
+  }
+  return bot_crmPush_(rows);
 }
 
 /** {text: 'назва ×2\n…', types: 'Футболка×1; Худі фліс×2'} — у типах лише те, що друкують. */
@@ -6701,11 +6754,27 @@ function bot_dsReadMapIndex_() {
   try { sheetIdx = bot_dsMapIndex(bot_dsReadMap_()); } catch (e) { if (!bot_hubEnabled_()) throw e; }
   if (!bot_hubEnabled_()) return sheetIdx;
   var hubIdx;
-  try { hubIdx = bot_dsMapIndex(bot_hub('get', '/api/map').rows || []); } catch (e) {
+  try { hubIdx = bot_dsMapIndex(bot_hubMapRows_()); } catch (e) {
     bot_log('УВАГА', 'Принт-хаб недоступний', e.message);
     return sheetIdx;
   }
   return bot_hubMergeIndex(hubIdx, sheetIdx);
+}
+
+/** Рядки мапи з хабу; дорогою запам'ятовуємо свою ширину файлів. */
+var BOT_HUB_WIDTHS_ = null;
+function bot_hubMapRows_() {
+  var rows = bot_hub('get', '/api/map').rows || [], w = {};
+  rows.forEach(function (r) { Object.keys(r.widths || {}).forEach(function (id) { w[id] = r.widths[id]; }); });
+  BOT_HUB_WIDTHS_ = w;
+  return rows;
+}
+
+/** {ID файлу: см} для файлів зі своєю шириною; null — хаб не відповів, ширини невідомі. */
+function bot_hubWidths_() {
+  if (!bot_hubEnabled_()) return {};
+  if (!BOT_HUB_WIDTHS_) try { bot_hubMapRows_(); } catch (e) { return null; }
+  return BOT_HUB_WIDTHS_;
 }
 
 /** Хаб перемагає; з «Мапи» беремо лише товари, яких у хабі немає. */

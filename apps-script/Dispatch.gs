@@ -88,6 +88,8 @@ function bot_hubReportDispatch_(order, mode, result, no, ttn, details, pkg, extr
     var row = { order_id: String(order.id), mode: mode, result: result, nos: String(no || ''), ttn: ttn || '',
       details: String(details || '').slice(0, 1500), items: bot_hubDispatchItems(order), at: new Date().toISOString() };
     if (bot_dsIsUrgent(order)) row.urgent = true;                 // черга хабу: термінові перші (22.12)
+    var crm = bot_crmRow_(order);
+    if (crm) row.crm = { state: crm.state };                      // уже передане людьми хаб не подає сам (26.12)
     if (pkg) row.package = pkg;                                   // для швидкої подачі хабом
     if (extra) Object.keys(extra).forEach(function (k) { row[k] = extra[k]; });
     bot_hub('post', '/api/dispatches', { rows: [row] });
@@ -287,12 +289,14 @@ function bot_dsTgMultipart_(method, payload) {
 
 /**
  * Кеш Telegram file_id оброблених файлів (Юрій, 16.12: пришвидшити подачу). Ключ містить час зміни файлу на Диску,
- * тож файл, замінений «на місці» (той самий ID), обробляється й завантажується заново.
+ * тож файл, замінений «на місці» (той самий ID), обробляється й завантажується заново. Своя ширина принта з хабу теж
+ * у ключі (26.12): змінили ширину — старий завантажений файл не годиться. Ширини невідомі — кеш не використовуємо.
  */
 function bot_dsTgKey_(fileId) {
-  var ts = 0;
+  var ts = 0, widths = bot_hubWidths_();
+  if (!widths) return '';
   try { ts = DriveApp.getFileById(fileId).getLastUpdated().getTime(); } catch (e) { return ''; }
-  return 'tgf_' + fileId + '_' + ts;
+  return 'tgf_' + fileId + '_' + ts + (widths[fileId] ? '_w' + widths[fileId] : '');
 }
 function bot_dsTgRemember_(key, msg) {
   var doc = msg && msg.document;
@@ -448,6 +452,7 @@ function bot_dispatchTick() {
   if (want('submit')) try { bot_dsSubmitFromHub_(); } catch (e) { bot_log('ПОМИЛКА', 'подача з Принт-хабу', e.message); }
   if (want('prepare')) try { bot_dsPrepareFromHub_(); } catch (e) { bot_log('ПОМИЛКА', 'підготовка з Принт-хабу', e.message); }
   if (want('uploads')) try { bot_hubUploadsTick_(); } catch (e) { bot_log('ПОМИЛКА', 'файли з Принт-хабу', e.message); }
+  if (p0 && p0.crm) try { bot_crmAskTick_(p0.crm); } catch (e) { bot_log('ПОМИЛКА', 'статуси KeyCRM для хабу', e.message); }
   if (want('jobs')) try { bot_hubFileJobsTick_(20000); } catch (e) { bot_log('ПОМИЛКА', 'перевірка файлів для Принт-хабу', e.message); }
   try { bot_dsCancelTick_(); } catch (e) { bot_log('ПОМИЛКА', 'скасовані після подачі', e.message); }
   try { bot_dsTtnTick_(); } catch (e) { bot_log('ПОМИЛКА', 'нова ТТН після подачі', e.message); }
@@ -761,7 +766,8 @@ function bot_hubMirrorTick_(force) {
   var orders = bot_readOrders();
   var ttns = orders.slice(-800).map(function (o) { return o.ttn; }).filter(Boolean);
   var r = bot_hub('post', '/api/mirror', { max_no: bot_dsNextNo(orders) - 1, ttns: ttns, owner_chat: String(bot_ownerIds()[0] || ''),
-    group_chat: String(bot_setting('GROUP_CHAT_ID') || ''), orders_thread: String(bot_setting('ORDERS_THREAD_ID') || ''), rich: bot_dsRichOn_() });
+    group_chat: String(bot_setting('GROUP_CHAT_ID') || ''), orders_thread: String(bot_setting('ORDERS_THREAD_ID') || ''), rich: bot_dsRichOn_(),
+    caps: ['width'] });                                             // хаб показує поле «Ширина», лише коли бот її враховує
   bot_setProp('HUB_MIRROR_STATE', last + '|' + Date.now());
   return r;
 }
@@ -853,12 +859,16 @@ function bot_indFlush_() {
 
 // ---------- «Готові дизайни | Файли» → хаб (Юрій, 22.12, ідея 3) ----------
 
-/** PNG-документ з гілки готових дизайнів → у чергу для хабу (пачкою в кінці опитування). */
-function bot_designsCapture_(msg) {
+/**
+ * PNG-документ з гілки готових дизайнів → у чергу для хабу (пачкою в кінці опитування).
+ * save — файл із групи виробництва: хаб покладе його на Диск, якщо такого там ще немає (Юрій, 26.12).
+ */
+function bot_designsCapture_(msg, save) {
   var f = bot_indFileInfo(msg);
   if (!f || f.kind !== 'document' || !(/\.png$/i.test(f.name || '') || /image\/png/i.test(f.mime || ''))) return;
   var q = [];
   try { q = JSON.parse(bot_prop('DESIGNS_QUEUE') || '[]'); } catch (e) { q = []; }
+  if (save) f.save = true;
   q.push(f);
   bot_setProp('DESIGNS_QUEUE', JSON.stringify(q.slice(-60)));
 }
@@ -946,6 +956,7 @@ function bot_dsTtnTick_() {
   var orders = bot_dsFetchUpdated_(since, now);
   if (!orders.length) return;
   var log = bot_dsReadLog_(now);
+  bot_crmPush_(orders.map(bot_crmRow_));
   try { bot_mnTick_(orders, log, now); } catch (e) { bot_log('ПОМИЛКА', 'облік ручної подачі', e.message); }
   bot_dsTtnChanges(log, orders, now, 3).forEach(function (c) {
     try { bot_dsTtnApply_(c); } catch (e) { bot_log('ПОМИЛКА', 'нова ТТН #' + c.orderId, e.message); }

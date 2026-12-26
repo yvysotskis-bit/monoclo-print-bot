@@ -32,11 +32,27 @@ function bot_dsReadMapIndex_() {
   try { sheetIdx = bot_dsMapIndex(bot_dsReadMap_()); } catch (e) { if (!bot_hubEnabled_()) throw e; }
   if (!bot_hubEnabled_()) return sheetIdx;
   var hubIdx;
-  try { hubIdx = bot_dsMapIndex(bot_hub('get', '/api/map').rows || []); } catch (e) {
+  try { hubIdx = bot_dsMapIndex(bot_hubMapRows_()); } catch (e) {
     bot_log('УВАГА', 'Принт-хаб недоступний', e.message);
     return sheetIdx;
   }
   return bot_hubMergeIndex(hubIdx, sheetIdx);
+}
+
+/** Рядки мапи з хабу; дорогою запам'ятовуємо свою ширину файлів. */
+var BOT_HUB_WIDTHS_ = null;
+function bot_hubMapRows_() {
+  var rows = bot_hub('get', '/api/map').rows || [], w = {};
+  rows.forEach(function (r) { Object.keys(r.widths || {}).forEach(function (id) { w[id] = r.widths[id]; }); });
+  BOT_HUB_WIDTHS_ = w;
+  return rows;
+}
+
+/** {ID файлу: см} для файлів зі своєю шириною; null — хаб не відповів, ширини невідомі. */
+function bot_hubWidths_() {
+  if (!bot_hubEnabled_()) return {};
+  if (!BOT_HUB_WIDTHS_) try { bot_hubMapRows_(); } catch (e) { return null; }
+  return BOT_HUB_WIDTHS_;
 }
 
 /** Хаб перемагає; з «Мапи» беремо лише товари, яких у хабі немає. */

@@ -313,21 +313,25 @@ function bot_onMessage(msg, edited) {
       if (!bot_isOwner(from.id)) return;
       return bot_cmdBind(msg, cmd.arg);
     }
+    var taken = false;                                                                // файл уже пішов у хаб з гілки дизайнера
     // гілка «Готові дизайни | Файли»: PNG → Принт-хаб, щоб шукати файли, яких немає на Диску (Юрій, 22.12)
     var dsChat = bot_setting('DESIGNS_CHAT_ID');
     if (dsChat && String(chat.id) === String(dsChat) && !edited) {
       var dsThread = String(bot_setting('DESIGNS_THREAD_ID') || '0');
-      if (dsThread === '0' || bot_threadOf(msg) === dsThread) bot_designsCapture_(msg);
+      if (dsThread === '0' || bot_threadOf(msg) === dsThread) { bot_designsCapture_(msg); taken = true; }
     }
     // гілка дизайнера «Індивідуалки | Файли»: файли → Принт-хаб (Юрій, 16.12)
     var indChat = bot_setting('IND_CHAT_ID');
     if (indChat && String(chat.id) === String(indChat)) {
       var indThread = String(bot_setting('IND_THREAD_ID') || '0');
-      if (!edited && (indThread === '0' || bot_threadOf(msg) === indThread)) bot_indCapture_(msg);
+      if (!edited && (indThread === '0' || bot_threadOf(msg) === indThread)) { bot_indCapture_(msg); taken = true; }
       if (String(indChat) !== String(bot_setting('GROUP_CHAT_ID'))) return;
     }
     var groupId = bot_setting('GROUP_CHAT_ID');
     if (!groupId || String(chat.id) !== String(groupId)) return;                       // чужа група
+    // файл друку, який людина виклала в групу виробництва → на Диск (Юрій, 26.12). Переслане від бота вже обрізане: оригінал на Диску є
+    var fwd = msg.forward_from || (msg.forward_origin && msg.forward_origin.sender_user) || {};
+    if (!edited && !from.is_bot && !fwd.is_bot && !taken) bot_designsCapture_(msg, true);
     var ordersThread = bot_setting('ORDERS_THREAD_ID');
     if (ordersThread === '' ) return;
     if (bot_threadOf(msg) !== String(ordersThread)) return;                            // інша гілка

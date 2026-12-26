@@ -28,6 +28,44 @@ function bot_mnHandled(order, doneId, readyId) {
   return st === Number(doneId) || [3, 4, 5].indexOf(Number(order && order.status_group_id)) >= 0;
 }
 
+/**
+ * Стан замовлення в KeyCRM для черги Принт-хабу (Юрій, 26.12): 'передано' | 'виробництво' | 'доставка' | 'виконано' | 'скасовано' | ''.
+ * Хаб прибирає такі замовлення з черги, щоб їх не надрукували вдруге. Слова — спільний формат з хабом (src/state.js).
+ */
+function bot_crmState(order, doneId, readyId) {
+  if (Number(order && order.status_group_id) === 6) return 'скасовано';
+  if (!bot_mnHandled(order, doneId, readyId)) return '';
+  return { 3: 'виробництво', 4: 'доставка', 5: 'виконано' }[Number(order.status_id) === Number(doneId) ? 0 : Number(order.status_group_id)] || 'передано';
+}
+
+/** {id, state} для хабу; null — у замовленні немає статусу, судити ні з чого. */
+function bot_crmRow_(order) {
+  if (!order || !order.status_id) return null;
+  return { id: String(order.id), state: bot_crmState(order, Number(bot_setting('DISPATCH_DONE_STATUS_ID', '44')) || 44, bot_dsReadyStatusId_()) };
+}
+
+/** Стани в хаб одним запитом. Старий хаб (404) просто не знає цього шляху. */
+function bot_crmPush_(rows) {
+  rows = rows.filter(Boolean);
+  if (!rows.length || !bot_hubEnabled_()) return 0;
+  try { bot_hub('post', '/api/crm-state', { rows: rows }); return rows.length; }
+  catch (e) { if (!/HTTP 404/.test(e.message)) bot_log('УВАГА', 'статуси KeyCRM для хабу', e.message); return 0; }
+}
+
+/** Хаб питає про замовлення зі своєї черги (до 8 за хвилину, кожне не частіше ніж раз на 6 год). */
+function bot_crmAskTick_(ids) {
+  if (!ids || !ids.length || !bot_prop(BOT_DS_PROP_KEY)) return 0;
+  var rows = [];
+  for (var i = 0; i < ids.length && i < 8; i++) {
+    try { rows.push(bot_crmRow_(bot_kc('get', '/order/' + encodeURIComponent(ids[i])))); }
+    catch (e) {
+      if (!/HTTP 404/.test(e.message)) { bot_log('УВАГА', 'статус #' + ids[i] + ' для хабу', e.message); break; }
+      rows.push({ id: String(ids[i]), state: '' });              // видаленого замовлення щохвилини не перепитуємо; хаб лишає його людині
+    }
+  }
+  return bot_crmPush_(rows);
+}
+
 /** {text: 'назва ×2\n…', types: 'Футболка×1; Худі фліс×2'} — у типах лише те, що друкують. */
 function bot_mnItems(order) {
   var text = [], types = {};
