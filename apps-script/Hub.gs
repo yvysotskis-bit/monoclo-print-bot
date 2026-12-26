@@ -16,7 +16,7 @@ function bot_hub(method, path, body) {
   if (!url || !key) throw new Error('Принт-хаб не підключено (🤖 Бот → Автоподача на друк → Підключити Принт-хаб).');
   var opts = { method: method, muteHttpExceptions: true, headers: { Authorization: 'Bearer ' + key, Accept: 'application/json' } };
   if (body) { opts.contentType = 'application/json'; opts.payload = JSON.stringify(body); }
-  var resp = UrlFetchApp.fetch(url + path, opts);
+  var resp = bot_fetch_(url + path, opts);
   var code = resp.getResponseCode(), data = null;
   try { data = JSON.parse(resp.getContentText()); } catch (e) { data = null; }
   if (code >= 300 || !data || !data.ok) throw new Error('Принт-хаб ' + path + ': HTTP ' + code + (data && data.error ? ' · ' + data.error : ''));

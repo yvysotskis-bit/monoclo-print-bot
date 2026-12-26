@@ -38,7 +38,7 @@ test('Налаштування: усі аркуші, заголовки за Т�
   assert.deepEqual(env.rows('Прайс').map(r => r.slice(0, 2)), [['Футболка', 420], ['Худі фліс', 740], ['Худі не утеплене', 740], ['Стікерпак', 0]]);
   env.setup();                                           // повторний запуск нічого не ламає і не дублює
   assert.equal(env.rows('Прайс').length, 4);
-  assert.equal(env.sheet('Налаштування').getLastRow(), 31);   // 27 + 4 нових (глядачі, бекап ×2, сторож)
+  assert.equal(env.sheet('Налаштування').getLastRow(), 34);   // 27 + 4 (глядачі, бекап ×2, сторож) + 3 (ліміт запитів, ручна подача, ціни Валери)
 });
 
 test('Приймання: повідомлення 1538 → рядок за ≤1 хв, 👌; файл принта і «++++++» ігноруються', () => {
@@ -601,7 +601,7 @@ test('Увімкнення бота і «Перевірити, що все пр�
   const methods = env.tg.calls.map(c => c.method);
   assert.ok(methods.includes('deleteWebhook') && methods.includes('setMyCommands'));
   assert.deepEqual(env.tg.calls.find(c => c.method === 'getUpdates'), undefined);
-  assert.equal(env.tg.calls.find(c => c.method === 'setMyCommands').payload.commands.length, 12);
+  assert.equal(env.tg.calls.find(c => c.method === 'setMyCommands').payload.commands.length, 13);
   const checks = env.ctx.bot_healthChecks();
   assert.ok(checks.length >= 8 && checks.every(c => /^(🟢|🔴) /.test(c)));
   assert.ok(checks.some(c => /Токен Telegram введено/.test(c) && c.startsWith('🟢')));

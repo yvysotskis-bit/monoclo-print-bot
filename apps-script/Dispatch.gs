@@ -30,7 +30,7 @@ function bot_kc(method, path, body) {
   if (!key) throw new Error('Не введено ключ KeyCRM (🤖 Бот → Автоподача → Ввести ключ KeyCRM).');
   var opts = { method: method, muteHttpExceptions: true, headers: { Authorization: 'Bearer ' + key, Accept: 'application/json' } };
   if (body) { opts.contentType = 'application/json'; opts.payload = JSON.stringify(body); }
-  var resp = UrlFetchApp.fetch('https://openapi.keycrm.app/v1' + path, opts);
+  var resp = bot_fetch_('https://openapi.keycrm.app/v1' + path, opts);
   var code = resp.getResponseCode(), data = null;
   try { data = JSON.parse(resp.getContentText()); } catch (e) { data = null; }
   if (code >= 300) throw new Error('KeyCRM ' + method.toUpperCase() + ' ' + path.split('?')[0] + ': HTTP ' + code + (data && data.message ? ' · ' + data.message : ''));
@@ -235,7 +235,7 @@ function bot_dsUploadVisual_(base, pics, html) {
   var blobs = [];
   pics.forEach(function (u, i) {
     try {
-      var resp = UrlFetchApp.fetch(u, { muteHttpExceptions: true, followRedirects: true });
+      var resp = bot_fetch_(u, { muteHttpExceptions: true, followRedirects: true });
       if (resp.getResponseCode() < 300) blobs.push(resp.getBlob().setName('visual' + i + '.jpg'));
     } catch (e) { /* це фото пропускаємо */ }
   });
@@ -281,7 +281,7 @@ function bot_dsPreparedBlob_(fileId) {
 }
 
 function bot_dsTgMultipart_(method, payload) {
-  var resp = UrlFetchApp.fetch('https://api.telegram.org/bot' + bot_token() + '/' + method, { method: 'post', payload: payload, muteHttpExceptions: true });
+  var resp = bot_fetch_('https://api.telegram.org/bot' + bot_token() + '/' + method, { method: 'post', payload: payload, muteHttpExceptions: true });
   try { return JSON.parse(resp.getContentText()); } catch (e) { return { ok: false, description: 'HTTP ' + resp.getResponseCode() }; }
 }
 
@@ -349,6 +349,7 @@ function bot_dsSendFiles_(chatId, thread, sends) {
  */
 function bot_dsFastLoop_(started) {
   if (!bot_hubEnabled_() || !bot_prop(BOT_DS_PROP_KEY)) return;
+  if ((BOT_HUB_PENDING_ && !BOT_HUB_PENDING_.hot) || bot_netTotal_() >= BOT_NET_SOFT_MAX) return;   // щойно питали: нічого не чекає
   var p = bot_kyivParts(new Date());
   if (!bot_dsInHours(bot_setting('DISPATCH_FAST_HOURS', '08:00-22:00'), p.h * 60 + p.mi)) return;
   var budget = 47000;
@@ -417,18 +418,40 @@ function bot_dsMode_() {
   return 'вимкнено';
 }
 
+/**
+ * Що чекає в хабі: {submit, prepare, uploads, outbox, jobs, replace, hot} одним запитом замість шести (ліміт Google, 26.12).
+ * null — питати все окремо: хаб старий або минуло 10 хв від повного обходу (хаб повторно віддає завдання, які бот узяв і не доробив,
+ * але в лічильниках їх не показує). Хаб не відповів — цієї хвилини не питаємо нічого.
+ */
+var BOT_HUB_SWEEP_MS = 10 * 60000;
+var BOT_HUB_PENDING_ = null;
+function bot_hubPending_() {
+  var now = Date.now();
+  if (!bot_hubEnabled_() || now - Number(bot_prop('HUB_SWEEP_TS') || 0) >= BOT_HUB_SWEEP_MS) { bot_setProp('HUB_SWEEP_TS', now); return null; }
+  try {
+    var r = bot_hub('get', '/api/pending');
+    return r && r.submit !== undefined ? r : null;
+  } catch (e) {
+    if (/HTTP 404/.test(e.message)) return null;
+    bot_log('УВАГА', 'Принт-хаб не відповів, спитаю за хвилину', e.message);
+    return {};
+  }
+}
+
 /** Викликається з тригера щохвилини; сама працює раз на 5 хв. Подачі, замовлені кнопкою в хабі, — щохвилини й у будь-якому режимі. */
 function bot_dispatchTick() {
+  var p0 = BOT_HUB_PENDING_ = bot_hubPending_();
+  var want = function (k) { return !p0 || Number(p0[k]) > 0; };
   try { bot_dsResumeTick_(); } catch (e) { bot_log('ПОМИЛКА', 'обірвані подачі', e.message); }
-  try { bot_dsOutboxTick_(); } catch (e) { bot_log('ПОМИЛКА', 'запис подач хабу в таблицю', e.message); }
+  if (want('outbox')) try { bot_dsOutboxTick_(); } catch (e) { bot_log('ПОМИЛКА', 'запис подач хабу в таблицю', e.message); }
   try { bot_hubMirrorTick_(false); } catch (e) { if (!/HTTP 404/.test(e.message)) bot_log('УВАГА', 'копія номерів для хабу', e.message); }
-  try { bot_dsSubmitFromHub_(); } catch (e) { bot_log('ПОМИЛКА', 'подача з Принт-хабу', e.message); }
-  try { bot_dsPrepareFromHub_(); } catch (e) { bot_log('ПОМИЛКА', 'підготовка з Принт-хабу', e.message); }
-  try { bot_hubUploadsTick_(); } catch (e) { bot_log('ПОМИЛКА', 'файли з Принт-хабу', e.message); }
-  try { bot_hubFileJobsTick_(20000); } catch (e) { bot_log('ПОМИЛКА', 'перевірка файлів для Принт-хабу', e.message); }
+  if (want('submit')) try { bot_dsSubmitFromHub_(); } catch (e) { bot_log('ПОМИЛКА', 'подача з Принт-хабу', e.message); }
+  if (want('prepare')) try { bot_dsPrepareFromHub_(); } catch (e) { bot_log('ПОМИЛКА', 'підготовка з Принт-хабу', e.message); }
+  if (want('uploads')) try { bot_hubUploadsTick_(); } catch (e) { bot_log('ПОМИЛКА', 'файли з Принт-хабу', e.message); }
+  if (want('jobs')) try { bot_hubFileJobsTick_(20000); } catch (e) { bot_log('ПОМИЛКА', 'перевірка файлів для Принт-хабу', e.message); }
   try { bot_dsCancelTick_(); } catch (e) { bot_log('ПОМИЛКА', 'скасовані після подачі', e.message); }
   try { bot_dsTtnTick_(); } catch (e) { bot_log('ПОМИЛКА', 'нова ТТН після подачі', e.message); }
-  try { bot_dsReplaceTick_(); } catch (e) { if (!/HTTP 404/.test(e.message)) bot_log('ПОМИЛКА', 'заміна в CRM з Принт-хабу', e.message); }
+  if (want('replace')) try { bot_dsReplaceTick_(); } catch (e) { if (!/HTTP 404/.test(e.message)) bot_log('ПОМИЛКА', 'заміна в CRM з Принт-хабу', e.message); }
   if (bot_dsMode_() === 'вимкнено' || !bot_prop(BOT_DS_PROP_KEY)) return;
   if (Date.now() - Number(bot_prop(BOT_DS_PROP_LAST) || 0) < 5 * 60000) return;
   bot_setProp(BOT_DS_PROP_LAST, Date.now());
@@ -922,7 +945,9 @@ function bot_dsTtnTick_() {
   var since = last ? last - 3 * 3600e3 : now - 3 * 864e5;
   var orders = bot_dsFetchUpdated_(since, now);
   if (!orders.length) return;
-  bot_dsTtnChanges(bot_dsReadLog_(now), orders, now, 3).forEach(function (c) {
+  var log = bot_dsReadLog_(now);
+  try { bot_mnTick_(orders, log, now); } catch (e) { bot_log('ПОМИЛКА', 'облік ручної подачі', e.message); }
+  bot_dsTtnChanges(log, orders, now, 3).forEach(function (c) {
     try { bot_dsTtnApply_(c); } catch (e) { bot_log('ПОМИЛКА', 'нова ТТН #' + c.orderId, e.message); }
   });
 }

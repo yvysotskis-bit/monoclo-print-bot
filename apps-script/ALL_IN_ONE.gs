@@ -139,6 +139,9 @@ var BOT_DEFAULT_SETTINGS = [
   ['BACKUP', 'так', 'Щотижнева резервна копія таблиці на Диск (папка «Монокло — бекапи», зберігається 8 останніх): так / ні'],
   ['BACKUP_FOLDER_ID', '', 'ID папки з резервними копіями (створюється автоматично)'],
   ['WATCHDOG_MINUTES', '15', 'Через скільки хвилин мовчання бота (не опитує Telegram) надіслати попередження власнику; 0 — вимкнути'],
+  ['NET_WARN', '16000', 'Після скількох запитів в інтернет за добу попередити власника (Google дозволяє 20 000); 0 — не попереджати'],
+  ['MANUAL_ASK', 'так', 'Питати, хто друкує замовлення, подані вручну (Саша / Валера / склад); «ні» — не питати'],
+  ['VALERA_PRICES', 'Футболка:380; Худі не утеплене:785; Худі фліс:800', 'Ціни Валери для аркуша «Ручна подача»'],
   ['MONTHLY_REPORT', 'так', 'Місячний звіт 1-го числа: так / ні'],
   ['REACTIONS', 'так', 'Ставити реакцію 👌 на прийняте замовлення: так / ні'],
   ['ARCHIVE_FOLDER_ID', '', 'ID папки Google Диска з файлами виробництва (створюється автоматично)'],
@@ -1197,6 +1200,80 @@ function bot_fx(formula) {
 }
 
 
+// ======================= Net.gs =======================
+/**
+ * Net.gs — усі звернення бота в інтернет ідуть через bot_fetch_, який їх рахує.
+ * Навіщо: Google дозволяє скрипту 20 000 звернень на добу. 23–26.12 бот щодня впирався в цей ліміт
+ * між 15:30 і 16:57 за Києвом і в цей час не бачив ні Telegram, ні KeyCRM, ні Принт-хабу (Юрій, 26.12).
+ */
+
+var BOT_NET_PROP_HOURS = 'NET_HOURS';              // {година: {hub, tg, kc, np, other}} за останні 24 год
+var BOT_NET_PROP_WARN = 'NET_WARN_TS';
+var BOT_NET_PROP_DAY = 'NET_LOG_DAY';
+var BOT_NET_SOFT_MAX = 18000;                      // далі вимикаємо швидкий цикл хабу: 2 000 лишаємо на самі подачі
+var BOT_NET_RUN_ = {};                             // лічильник цього запуску; у властивість — раз за запуск, а не на кожен запит
+
+function bot_fetch_(url, opts) {
+  var k = bot_netKind(url);
+  BOT_NET_RUN_[k] = (BOT_NET_RUN_[k] || 0) + 1;
+  return UrlFetchApp.fetch(url, opts || {});
+}
+
+function bot_netKind(url) {
+  var u = String(url);
+  if (/^https:\/\/api\.telegram\.org\//.test(u)) return 'tg';
+  if (/^https:\/\/openapi\.keycrm\.app\//.test(u)) return 'kc';
+  if (/^https:\/\/api\.novaposhta\.ua\//.test(u)) return 'np';
+  if (/\/api\//.test(u)) return 'hub';
+  return 'other';
+}
+
+/** Додає лічильник запуску до погодинних і прибирає години, старші за добу. */
+function bot_netAdd(hours, run, nowMs) {
+  var h = Math.floor(nowMs / 3600e3), out = {};
+  Object.keys(hours || {}).forEach(function (k) { if (Number(k) > h - 24 && Number(k) <= h) out[k] = hours[k]; });
+  Object.keys(run || {}).forEach(function (k) {
+    out[h] = out[h] || {};
+    out[h][k] = (out[h][k] || 0) + run[k];
+  });
+  return out;
+}
+
+/** {total, hub, tg, …} за останні 24 год. Це не менше, ніж рахує Google від свого скидання, тож попередимо не запізно. */
+function bot_netSum(hours) {
+  var s = { total: 0 };
+  Object.keys(hours || {}).forEach(function (h) {
+    Object.keys(hours[h]).forEach(function (k) { s[k] = (s[k] || 0) + hours[h][k]; s.total += hours[h][k]; });
+  });
+  return s;
+}
+
+function bot_netText(s) {
+  return s.total + ' (хаб ' + (s.hub || 0) + ', Telegram ' + (s.tg || 0) + ', KeyCRM ' + (s.kc || 0) + ', НП ' + (s.np || 0) + ', інше ' + (s.other || 0) + ')';
+}
+
+function bot_netHours_() { try { return JSON.parse(bot_prop(BOT_NET_PROP_HOURS) || '{}'); } catch (e) { return {}; } }
+function bot_netTotal_() { return bot_netSum(bot_netHours_()).total; }
+
+/** Кінець bot_poll: зберегти лічильник, раз на добу записати підсумок у «Лог», попередити раз на добу біля ліміту. */
+function bot_netFlush_() {
+  var run = BOT_NET_RUN_, now = Date.now();
+  BOT_NET_RUN_ = {};
+  var hours = bot_netAdd(bot_netHours_(), run, now);
+  bot_setProp(BOT_NET_PROP_HOURS, JSON.stringify(hours));
+  var sum = bot_netSum(hours), day = bot_dayKey(new Date());
+  if (bot_prop(BOT_NET_PROP_DAY) !== day) {
+    bot_setProp(BOT_NET_PROP_DAY, day);
+    bot_log('ІНФО', 'запити в інтернет за 24 год', bot_netText(sum));
+  }
+  var warn = Number(bot_setting('NET_WARN', '16000')) || 0;
+  if (!warn || sum.total < warn || now - Number(bot_prop(BOT_NET_PROP_WARN) || 0) < 20 * 3600e3) return;
+  bot_setProp(BOT_NET_PROP_WARN, now);
+  bot_log('УВАГА', 'ліміт запитів Google близько', bot_netText(sum));
+  bot_sendToOwners('⚠️ Бот за добу зробив ' + sum.total + ' запитів в інтернет, а Google дозволяє 20 000. Після цього він може зупинитися на кілька годин. Напишіть про це Claude.');
+}
+
+
 // ======================= Telegram.gs =======================
 /**
  * Telegram.gs — Telegram Bot API через UrlFetchApp, опитування getUpdates з тригера щохвилини,
@@ -1218,7 +1295,7 @@ function bot_tgRaw(method, payload) {
   var url = 'https://api.telegram.org/bot' + bot_token() + '/' + method;
   var opts = { method: 'post', contentType: 'application/json', payload: JSON.stringify(payload || {}), muteHttpExceptions: true };
   for (var attempt = 0; attempt < 3; attempt++) {
-    var resp = UrlFetchApp.fetch(url, opts);
+    var resp = bot_fetch_(url, opts);
     var body;
     try { body = JSON.parse(resp.getContentText()); } catch (e) { body = { ok: false, description: 'HTTP ' + resp.getResponseCode() }; }
     if (!body.ok && body.error_code === 429 && body.parameters && body.parameters.retry_after && body.parameters.retry_after <= 10) {
@@ -1314,7 +1391,7 @@ function bot_sendMany(chatId, parts, opts) {
 function bot_downloadFile(fileId, name) {
   var info = bot_tg('getFile', { file_id: fileId });
   var url = 'https://api.telegram.org/file/bot' + bot_token() + '/' + info.file_path;
-  var resp = UrlFetchApp.fetch(url, { muteHttpExceptions: true });
+  var resp = bot_fetch_(url, { muteHttpExceptions: true });
   if (resp.getResponseCode() !== 200) throw new Error('Не вдалося завантажити файл (' + resp.getResponseCode() + ')');
   return resp.getBlob().setName(name || 'file');
 }
@@ -1460,6 +1537,7 @@ function bot_poll() {
       try { bot_dsFastLoop_(started); } catch (e) { bot_log('ПОМИЛКА', 'швидкий цикл подачі', e.message); }
     }
   } finally {
+    try { bot_netFlush_(); } catch (e) { bot_log('ПОМИЛКА', 'лічильник запитів', e.message); }
     bot_delProp(BOT_PROP.POLL_LOCK_TS);
   }
 }
@@ -1567,6 +1645,7 @@ function bot_helpText() {
     '• /files — папка з файлами виробництва\n' +
     '• /price — чинні ціни; /price Худі фліс 780 15.11.2026 — нова ціна\n' +
     '• /reprice &lt;тип&gt; — перерахувати неоплачені замовлення за новою ціною\n' +
+    '• /manual — ручні замовлення: хто друкує (Саша / Валера / склад)\n' +
     '• /report — ранковий звіт зараз (тільки вам)\n' +
     '• /month — місячний звіт (/month 2026-08 — за вказаний місяць)\n' +
     '• /help — ця довідка';
@@ -1585,6 +1664,7 @@ function bot_onCommand(msg, c) {
     case 'files': return bot_cmdFiles(chatId);
     case 'price': return bot_cmdPrice(chatId, c.arg);
     case 'reprice': return bot_cmdReprice(chatId, c.arg);
+    case 'manual': return bot_cmdManual(chatId);
     case 'report': return bot_cmdReport(chatId);
     case 'month': return bot_cmdMonth(chatId, c.arg);
     default: return bot_send(chatId, 'Не знаю такої команди. /help — що я вмію.');
@@ -1654,6 +1734,8 @@ function bot_onCallback(cb) {
         return bot_priceCallback(parts, ctx);
       case 'rpy': case 'rpn':
         return bot_repriceCallback(parts, ctx);
+      case 'mn':
+        return bot_mnCallback(parts, ctx);
       default:
         bot_answerCb(cb.id, 'Кнопка застаріла');
     }
@@ -3128,7 +3210,7 @@ function bot_npPlanPatch(order, item, now) {
 function bot_npCall_(modelName, calledMethod, props) {
   var key = bot_prop(BOT_PROP.NP_KEY);
   if (!key) throw new Error('Не введено ключ API Нової пошти. Меню 🤖 Бот → Ввести ключ Нової пошти.');
-  var resp = UrlFetchApp.fetch('https://api.novaposhta.ua/v2.0/json/', {
+  var resp = bot_fetch_('https://api.novaposhta.ua/v2.0/json/', {
     method: 'post', contentType: 'application/json', muteHttpExceptions: true,
     payload: JSON.stringify({ apiKey: key, modelName: modelName, calledMethod: calledMethod, methodProperties: props })
   });
@@ -5367,7 +5449,7 @@ function bot_kc(method, path, body) {
   if (!key) throw new Error('Не введено ключ KeyCRM (🤖 Бот → Автоподача → Ввести ключ KeyCRM).');
   var opts = { method: method, muteHttpExceptions: true, headers: { Authorization: 'Bearer ' + key, Accept: 'application/json' } };
   if (body) { opts.contentType = 'application/json'; opts.payload = JSON.stringify(body); }
-  var resp = UrlFetchApp.fetch('https://openapi.keycrm.app/v1' + path, opts);
+  var resp = bot_fetch_('https://openapi.keycrm.app/v1' + path, opts);
   var code = resp.getResponseCode(), data = null;
   try { data = JSON.parse(resp.getContentText()); } catch (e) { data = null; }
   if (code >= 300) throw new Error('KeyCRM ' + method.toUpperCase() + ' ' + path.split('?')[0] + ': HTTP ' + code + (data && data.message ? ' · ' + data.message : ''));
@@ -5572,7 +5654,7 @@ function bot_dsUploadVisual_(base, pics, html) {
   var blobs = [];
   pics.forEach(function (u, i) {
     try {
-      var resp = UrlFetchApp.fetch(u, { muteHttpExceptions: true, followRedirects: true });
+      var resp = bot_fetch_(u, { muteHttpExceptions: true, followRedirects: true });
       if (resp.getResponseCode() < 300) blobs.push(resp.getBlob().setName('visual' + i + '.jpg'));
     } catch (e) { /* це фото пропускаємо */ }
   });
@@ -5618,7 +5700,7 @@ function bot_dsPreparedBlob_(fileId) {
 }
 
 function bot_dsTgMultipart_(method, payload) {
-  var resp = UrlFetchApp.fetch('https://api.telegram.org/bot' + bot_token() + '/' + method, { method: 'post', payload: payload, muteHttpExceptions: true });
+  var resp = bot_fetch_('https://api.telegram.org/bot' + bot_token() + '/' + method, { method: 'post', payload: payload, muteHttpExceptions: true });
   try { return JSON.parse(resp.getContentText()); } catch (e) { return { ok: false, description: 'HTTP ' + resp.getResponseCode() }; }
 }
 
@@ -5686,6 +5768,7 @@ function bot_dsSendFiles_(chatId, thread, sends) {
  */
 function bot_dsFastLoop_(started) {
   if (!bot_hubEnabled_() || !bot_prop(BOT_DS_PROP_KEY)) return;
+  if ((BOT_HUB_PENDING_ && !BOT_HUB_PENDING_.hot) || bot_netTotal_() >= BOT_NET_SOFT_MAX) return;   // щойно питали: нічого не чекає
   var p = bot_kyivParts(new Date());
   if (!bot_dsInHours(bot_setting('DISPATCH_FAST_HOURS', '08:00-22:00'), p.h * 60 + p.mi)) return;
   var budget = 47000;
@@ -5754,18 +5837,40 @@ function bot_dsMode_() {
   return 'вимкнено';
 }
 
+/**
+ * Що чекає в хабі: {submit, prepare, uploads, outbox, jobs, replace, hot} одним запитом замість шести (ліміт Google, 26.12).
+ * null — питати все окремо: хаб старий або минуло 10 хв від повного обходу (хаб повторно віддає завдання, які бот узяв і не доробив,
+ * але в лічильниках їх не показує). Хаб не відповів — цієї хвилини не питаємо нічого.
+ */
+var BOT_HUB_SWEEP_MS = 10 * 60000;
+var BOT_HUB_PENDING_ = null;
+function bot_hubPending_() {
+  var now = Date.now();
+  if (!bot_hubEnabled_() || now - Number(bot_prop('HUB_SWEEP_TS') || 0) >= BOT_HUB_SWEEP_MS) { bot_setProp('HUB_SWEEP_TS', now); return null; }
+  try {
+    var r = bot_hub('get', '/api/pending');
+    return r && r.submit !== undefined ? r : null;
+  } catch (e) {
+    if (/HTTP 404/.test(e.message)) return null;
+    bot_log('УВАГА', 'Принт-хаб не відповів, спитаю за хвилину', e.message);
+    return {};
+  }
+}
+
 /** Викликається з тригера щохвилини; сама працює раз на 5 хв. Подачі, замовлені кнопкою в хабі, — щохвилини й у будь-якому режимі. */
 function bot_dispatchTick() {
+  var p0 = BOT_HUB_PENDING_ = bot_hubPending_();
+  var want = function (k) { return !p0 || Number(p0[k]) > 0; };
   try { bot_dsResumeTick_(); } catch (e) { bot_log('ПОМИЛКА', 'обірвані подачі', e.message); }
-  try { bot_dsOutboxTick_(); } catch (e) { bot_log('ПОМИЛКА', 'запис подач хабу в таблицю', e.message); }
+  if (want('outbox')) try { bot_dsOutboxTick_(); } catch (e) { bot_log('ПОМИЛКА', 'запис подач хабу в таблицю', e.message); }
   try { bot_hubMirrorTick_(false); } catch (e) { if (!/HTTP 404/.test(e.message)) bot_log('УВАГА', 'копія номерів для хабу', e.message); }
-  try { bot_dsSubmitFromHub_(); } catch (e) { bot_log('ПОМИЛКА', 'подача з Принт-хабу', e.message); }
-  try { bot_dsPrepareFromHub_(); } catch (e) { bot_log('ПОМИЛКА', 'підготовка з Принт-хабу', e.message); }
-  try { bot_hubUploadsTick_(); } catch (e) { bot_log('ПОМИЛКА', 'файли з Принт-хабу', e.message); }
-  try { bot_hubFileJobsTick_(20000); } catch (e) { bot_log('ПОМИЛКА', 'перевірка файлів для Принт-хабу', e.message); }
+  if (want('submit')) try { bot_dsSubmitFromHub_(); } catch (e) { bot_log('ПОМИЛКА', 'подача з Принт-хабу', e.message); }
+  if (want('prepare')) try { bot_dsPrepareFromHub_(); } catch (e) { bot_log('ПОМИЛКА', 'підготовка з Принт-хабу', e.message); }
+  if (want('uploads')) try { bot_hubUploadsTick_(); } catch (e) { bot_log('ПОМИЛКА', 'файли з Принт-хабу', e.message); }
+  if (want('jobs')) try { bot_hubFileJobsTick_(20000); } catch (e) { bot_log('ПОМИЛКА', 'перевірка файлів для Принт-хабу', e.message); }
   try { bot_dsCancelTick_(); } catch (e) { bot_log('ПОМИЛКА', 'скасовані після подачі', e.message); }
   try { bot_dsTtnTick_(); } catch (e) { bot_log('ПОМИЛКА', 'нова ТТН після подачі', e.message); }
-  try { bot_dsReplaceTick_(); } catch (e) { if (!/HTTP 404/.test(e.message)) bot_log('ПОМИЛКА', 'заміна в CRM з Принт-хабу', e.message); }
+  if (want('replace')) try { bot_dsReplaceTick_(); } catch (e) { if (!/HTTP 404/.test(e.message)) bot_log('ПОМИЛКА', 'заміна в CRM з Принт-хабу', e.message); }
   if (bot_dsMode_() === 'вимкнено' || !bot_prop(BOT_DS_PROP_KEY)) return;
   if (Date.now() - Number(bot_prop(BOT_DS_PROP_LAST) || 0) < 5 * 60000) return;
   bot_setProp(BOT_DS_PROP_LAST, Date.now());
@@ -6259,7 +6364,9 @@ function bot_dsTtnTick_() {
   var since = last ? last - 3 * 3600e3 : now - 3 * 864e5;
   var orders = bot_dsFetchUpdated_(since, now);
   if (!orders.length) return;
-  bot_dsTtnChanges(bot_dsReadLog_(now), orders, now, 3).forEach(function (c) {
+  var log = bot_dsReadLog_(now);
+  try { bot_mnTick_(orders, log, now); } catch (e) { bot_log('ПОМИЛКА', 'облік ручної подачі', e.message); }
+  bot_dsTtnChanges(log, orders, now, 3).forEach(function (c) {
     try { bot_dsTtnApply_(c); } catch (e) { bot_log('ПОМИЛКА', 'нова ТТН #' + c.orderId, e.message); }
   });
 }
@@ -6367,6 +6474,198 @@ function bot_dsCancelGroup_(g) {
 }
 
 
+// ======================= Manual.gs =======================
+/**
+ * Manual.gs — облік замовлень, які люди подали на друк повз бота (Юрій, 26.12).
+ * За 20–26.12 таких було 48: у KeyCRM вони «Передано на друк», а в таблиці їх немає, тож не видно, хто друкує і скільки це коштує.
+ * Бот питає власника кнопками «Саша / Валера / склад» і пише відповідь в аркуш «Ручна подача».
+ * У «Замовлення» нічого не додаємо: там № з групи й борг виробництву, рядок без № зіпсував би звірку.
+ */
+
+var BOT_MN_SHEET = 'Ручна подача';
+var BOT_MN_COLS = ['Час', 'Замовлення KeyCRM', 'ТТН', 'Хто друкує', 'Речі', 'Типи', 'Собівартість', 'Хто відповів'];
+var BOT_MN_WHO = { s: 'Саша', v: 'Валера', z: 'Склад' };
+var BOT_MN_PER_TICK = 5;                           // решту спитаємо наступного разу: зміни KeyCRM беремо із запасом у 3 год
+
+// ---------- логіка без Google ----------
+
+/** Замовлення, які бот лишив людині (останній результат «вручну» або «тест») і ТТН яких немає в «Замовленнях». */
+function bot_mnCandidates(log, tableTtns, nowMs, days) {
+  var last = {};
+  log.forEach(function (r) { if (r.orderId) last[r.orderId] = r; });
+  return Object.keys(last).map(function (id) { return last[id]; }).filter(function (r) {
+    return (r.result === 'вручну' || r.result === 'тест') && r.at >= nowMs - days * 864e5 && !(r.ttn && tableTtns[r.ttn]);
+  });
+}
+
+/** Чи людина вже передала замовлення далі: «Передано на друк» або група виробництва / доставки / виконано (3, 4, 5). */
+function bot_mnHandled(order, doneId, readyId) {
+  var st = Number(order && order.status_id);
+  if (readyId && st === Number(readyId)) return false;
+  return st === Number(doneId) || [3, 4, 5].indexOf(Number(order && order.status_group_id)) >= 0;
+}
+
+/** {text: 'назва ×2\n…', types: 'Футболка×1; Худі фліс×2'} — у типах лише те, що друкують. */
+function bot_mnItems(order) {
+  var text = [], types = {};
+  ((order && order.products) || []).forEach(function (p) {
+    var it = bot_dsItemInfo(p);
+    text.push(it.name + (it.qty > 1 ? ' ×' + it.qty : ''));
+    if (it.kind === 'skip' || (it.kind === 'extra' && !it.blank)) return;
+    var t = it.type || (it.reason === 'кепка' ? 'Кепка' : /^футболк/i.test(it.name) ? 'Футболка' : 'Невідомо');
+    types[t] = (types[t] || 0) + it.qty;
+  });
+  return { text: text.join('\n'), types: Object.keys(types).map(function (t) { return t + '×' + types[t]; }).join('; ') };
+}
+
+/** «Футболка:380; Худі фліс:800» → {тип: ціна} */
+function bot_mnPrices(spec) {
+  var out = {};
+  String(spec || '').split(';').forEach(function (s) {
+    var m = s.match(/^\s*(.+?)\s*:\s*(\d+(?:[.,]\d+)?)\s*$/);
+    if (m) out[m[1]] = Number(m[2].replace(',', '.'));
+  });
+  return out;
+}
+
+/** Собівартість за «Типами»; '' — для якоїсь речі ціни немає (краще порожньо, ніж неповна сума). */
+function bot_mnCost(types, priceOf) {
+  var sum = 0, ok = true;
+  String(types || '').split(';').map(bot_trim).filter(Boolean).forEach(function (s) {
+    var m = s.match(/^(.*)×(\d+)$/), price = m ? priceOf(m[1]) : null;
+    if (price === null || price === undefined || isNaN(price)) { ok = false; return; }
+    sum += price * Number(m[2]);
+  });
+  return ok ? sum : '';
+}
+
+// ---------- аркуш ----------
+
+function bot_mnSheet_() {
+  var sh = bot_ss().getSheetByName(BOT_MN_SHEET);
+  if (!sh) {
+    sh = bot_ss().insertSheet(BOT_MN_SHEET);
+    sh.getRange(1, 1, 1, BOT_MN_COLS.length).setValues([BOT_MN_COLS]).setFontWeight('bold').setBackground('#fde9d9');
+    sh.setFrozenRows(1);
+    sh.setColumnWidth(5, 420);
+  }
+  return sh;
+}
+
+/** {№ KeyCRM: {row, ttn, who, text, types}}; колонки — за заголовками. */
+function bot_mnRead_() {
+  var sh = bot_mnSheet_(), vals = sh.getDataRange().getValues(), out = {};
+  var c = {};
+  BOT_MN_COLS.forEach(function (n) {
+    c[n] = vals[0].map(String).indexOf(n);
+    if (c[n] < 0) throw new Error('В аркуші «' + BOT_MN_SHEET + '» немає колонки «' + n + '»');
+  });
+  vals.slice(1).forEach(function (v, i) {
+    var id = bot_trim(v[c['Замовлення KeyCRM']]);
+    if (id) out[id] = { row: i + 2, cols: c, id: id, ttn: bot_normTtn(v[c['ТТН']]), who: bot_trim(v[c['Хто друкує']]), text: String(v[c['Речі']]), types: String(v[c['Типи']]) };
+  });
+  return out;
+}
+
+function bot_mnCostFor_(who, types) {
+  if (who === 'Склад') return 0;
+  if (who === 'Валера') {
+    var own = bot_mnPrices(bot_setting('VALERA_PRICES', 'Футболка:380; Худі не утеплене:785; Худі фліс:800'));
+    return bot_mnCost(types, function (t) { return own[t]; });
+  }
+  var rows = bot_readPriceRows(), today = bot_today();
+  return bot_mnCost(types, function (t) { return bot_priceFor(rows, t, today, today); });
+}
+
+function bot_mnAdd_(order, who, by) {
+  var it = bot_mnItems(order), ttn = bot_dsTtn(order);
+  bot_withLock(function () {
+    if (bot_mnRead_()[String(order.id)]) return;
+    bot_mnSheet_().appendRow([bot_fmtDateTime(new Date()), String(order.id), ttn ? "'" + ttn : '', who, it.text, it.types, who ? bot_mnCostFor_(who, it.types) : '', by || '']);
+  });
+}
+
+// ---------- запитання й відповідь ----------
+
+function bot_mnKeyboard_(id) {
+  return { inline_keyboard: [Object.keys(BOT_MN_WHO).map(function (k) { return { text: BOT_MN_WHO[k], callback_data: 'mn|' + id + '|' + k }; })] };
+}
+
+function bot_mnText_(r) {
+  return 'Замовлення KeyCRM <b>#' + bot_esc(r.id) + '</b>' + (r.ttn ? ' · ' + bot_code(r.ttn) : '') + '\n' + bot_esc(r.text);
+}
+
+/** Повне замовлення → запис в аркуш; тег сам каже, хто друкує, — тоді не питаємо. → true, якщо поставили запитання. */
+function bot_mnAsk_(order, chatId) {
+  var who = bot_dsIsFromStock(order) ? 'Склад' : bot_dsIsOtherProduction(order) ? 'Валера' : '';
+  bot_mnAdd_(order, who, who ? 'тег KeyCRM' : '');
+  if (who) return false;
+  var r = bot_mnRead_()[String(order.id)];
+  var text = '✋ Подано вручну. Хто друкує?\n' + bot_mnText_(r), opts = { keyboard: bot_mnKeyboard_(r.id), silent: true };
+  if (chatId) bot_send(chatId, text, opts); else bot_sendToOwners(text, opts);
+  return true;
+}
+
+function bot_mnTableTtns_() {
+  var t = {};
+  bot_readOrders().forEach(function (o) { if (o.ttn) t[o.ttn] = true; });
+  return t;
+}
+
+/** З bot_dsTtnTick_ (раз на 15 хв): список нещодавно змінених замовлень уже є, зайвого запиту на нього немає. */
+function bot_mnTick_(updated, log, nowMs) {
+  if (/^ні$/i.test(bot_trim(bot_setting('MANUAL_ASK', 'так')))) return;
+  var done = Number(bot_setting('DISPATCH_DONE_STATUS_ID', '44')) || 44, ready = bot_dsReadyStatusId_();
+  var moved = {}, ttns = bot_mnTableTtns_(), known = bot_mnRead_();
+  updated.forEach(function (o) { if (bot_mnHandled(o, done, ready) && !ttns[bot_dsTtn(o)]) moved[String(o.id)] = true; });
+  bot_mnCandidates(log, ttns, nowMs, 10).filter(function (r) { return moved[r.orderId] && !known[r.orderId]; }).slice(0, BOT_MN_PER_TICK).forEach(function (r) {
+    try { bot_mnAsk_(bot_mnOrder_(r.orderId)); } catch (e) { bot_log('ПОМИЛКА', 'ручна подача #' + r.orderId, e.message); }
+  });
+}
+
+function bot_mnOrder_(id) { return bot_kc('get', '/order/' + encodeURIComponent(id) + '?include=products.offer,tags,shipping'); }
+
+/** /manual — спитати про всі ручні замовлення за 10 днів, про які ще немає відповіді (до 10 за раз). */
+function bot_cmdManual(chatId) {
+  var done = Number(bot_setting('DISPATCH_DONE_STATUS_ID', '44')) || 44, ready = bot_dsReadyStatusId_();
+  var ttns = bot_mnTableTtns_(), known = bot_mnRead_(), now = Date.now();
+  var list = bot_mnCandidates(bot_dsReadLog_(now), ttns, now, 10).filter(function (r) { return !(known[r.orderId] && known[r.orderId].who); });
+  var asked = 0, auto = 0, wait = [], i = 0;
+  for (; i < list.length && asked < 10 && Date.now() - now < 90000; i++) {
+    try {
+      var o = bot_mnOrder_(list[i].orderId);
+      if (ttns[bot_dsTtn(o)]) continue;                            // після ручної подачі ТТН замінили, рядок у «Замовленнях» є
+      if (Number(o.status_group_id) === 6) continue;               // скасоване
+      if (!bot_mnHandled(o, done, ready)) { wait.push('#' + o.id); continue; }
+      if (bot_mnAsk_(o, chatId)) asked++; else auto++;
+    } catch (e) { bot_log('ПОМИЛКА', 'ручна подача #' + list[i].orderId, e.message); }
+  }
+  var out = [];
+  if (asked) out.push('Питаю про ' + asked + ' замовлень вище.');
+  if (auto) out.push('Записав сам за тегом KeyCRM: ' + auto + '.');
+  if (wait.length) out.push('Ще не передані на друк: ' + wait.join(', ') + '.');
+  if (i < list.length) out.push('Лишилось перевірити ' + (list.length - i) + '. Після відповідей напишіть /manual ще раз.');
+  bot_send(chatId, out.join('\n') || 'Усі ручні замовлення за 10 днів уже записані.');
+}
+
+function bot_mnCallback(parts, ctx) {
+  var who = BOT_MN_WHO[parts[2]], r = null, cost = '';
+  if (who) bot_withLock(function () {
+    r = bot_mnRead_()[parts[1]];
+    if (!r) return;
+    cost = bot_mnCostFor_(who, r.types);
+    var sh = bot_mnSheet_();
+    sh.getRange(r.row, r.cols['Хто друкує'] + 1).setValue(who);
+    sh.getRange(r.row, r.cols['Собівартість'] + 1).setValue(cost);
+    sh.getRange(r.row, r.cols['Хто відповів'] + 1).setValue(ctx.userName);
+  });
+  if (!r) return bot_answerCb(ctx.cb.id, 'Кнопка застаріла');
+  bot_answerCb(ctx.cb.id, 'Записано: ' + who);
+  // кнопки лишаємо: якщо натиснули не ту, досить натиснути правильну
+  bot_edit(ctx.chatId, ctx.msgId, '✅ <b>' + who + '</b>' + (cost === '' ? ' · ціни не знаю, впишіть собівартість в аркуш «' + BOT_MN_SHEET + '»' : ' · ' + bot_fmtMoney(cost)) + '\n' + bot_mnText_(r), bot_mnKeyboard_(r.id));
+}
+
+
 // ======================= Hub.gs =======================
 /**
  * Hub.gs — зв'язок з Принт-хабом (окремий сайт, де принти прив'язані до товарів).
@@ -6386,7 +6685,7 @@ function bot_hub(method, path, body) {
   if (!url || !key) throw new Error('Принт-хаб не підключено (🤖 Бот → Автоподача на друк → Підключити Принт-хаб).');
   var opts = { method: method, muteHttpExceptions: true, headers: { Authorization: 'Bearer ' + key, Accept: 'application/json' } };
   if (body) { opts.contentType = 'application/json'; opts.payload = JSON.stringify(body); }
-  var resp = UrlFetchApp.fetch(url + path, opts);
+  var resp = bot_fetch_(url + path, opts);
   var code = resp.getResponseCode(), data = null;
   try { data = JSON.parse(resp.getContentText()); } catch (e) { data = null; }
   if (code >= 300 || !data || !data.ok) throw new Error('Принт-хаб ' + path + ': HTTP ' + code + (data && data.error ? ' · ' + data.error : ''));
@@ -6709,6 +7008,7 @@ var BOT_COMMANDS_ = [
   { command: 'files', description: 'Папка з файлами виробництва' },
   { command: 'price', description: 'Чинні ціни / нова ціна' },
   { command: 'reprice', description: 'Перерахувати неоплачені за новою ціною' },
+  { command: 'manual', description: 'Ручні замовлення: хто друкує' },
   { command: 'report', description: 'Ранковий звіт зараз' },
   { command: 'month', description: 'Місячний звіт' }
 ];

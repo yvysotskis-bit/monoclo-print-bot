@@ -13,6 +13,7 @@ var BOT_COMMANDS_ = [
   { command: 'files', description: 'Папка з файлами виробництва' },
   { command: 'price', description: 'Чинні ціни / нова ціна' },
   { command: 'reprice', description: 'Перерахувати неоплачені за новою ціною' },
+  { command: 'manual', description: 'Ручні замовлення: хто друкує' },
   { command: 'report', description: 'Ранковий звіт зараз' },
   { command: 'month', description: 'Місячний звіт' }
 ];
