@@ -5805,7 +5805,7 @@ function bot_dispatchRun() {
   for (var i = 0; i < cands.length && n < BOT_DS_MAX_PER_RUN; i++) {
     var o = cands[i];
     try {
-      var res = bot_dsHandleOrder_(o, mapIdx, mode);
+      var res = bot_dsHandleOrder_(o, mapIdx, mode, true);
       if (res !== 'пропущено') n++;
       summary.push('#' + o.id + ': ' + res);
     } catch (e) {
@@ -5816,7 +5816,8 @@ function bot_dispatchRun() {
   return summary.join('\n');
 }
 
-function bot_dsHandleOrder_(order, mapIdx, mode) {
+/** auto — бот подає сам (не кнопка в хабі): тоді хаб може відповісти, що вже подав це замовлення. */
+function bot_dsHandleOrder_(order, mapIdx, mode, auto) {
   if (mode === 'робочий' && bot_prop(BOT_DS_PROP_OPEN + order.id)) return 'подачу ще завершую';   // пост уже в групі
   var plan = bot_dsPlan(order, mapIdx);
   var ttn = bot_dsTtn(order);
@@ -5854,17 +5855,19 @@ function bot_dsHandleOrder_(order, mapIdx, mode) {
       return 'вже в таблиці';
     }
   }
-  return bot_dsPost_(order, plan, mode);
+  return bot_dsPost_(order, plan, mode, auto);
 }
 
 /**
  * № для подачі в групу — у Принт-хабу (17.12: бот і хаб видали №3519–3521 двічі).
  * Хаб бере більший із № за таблицею і своїх виданих. Хаб недоступний → № за таблицею, як раніше.
+ * auto: хаб уже подав це замовлення, а рядків у таблиці ще немає → {posted: '4076–4077'}, подавати не можна (48060, 26.12).
  */
-function bot_dsReserveNo_(orderId, n, sheetNext) {
+function bot_dsReserveNo_(orderId, n, sheetNext, auto) {
   if (!bot_hubEnabled_()) return sheetNext;
   try {
-    var r = bot_hub('post', '/api/reserve-no', { order_id: String(orderId), n: n, sheet_next: sheetNext });
+    var r = bot_hub('post', '/api/reserve-no', { order_id: String(orderId), n: n, sheet_next: sheetNext, auto: !!auto });
+    if (auto && r && r.posted) return { posted: String(r.posted) };
     var first = Number(r && r.first);
     return first >= sheetNext ? first : sheetNext;
   } catch (e) {
@@ -5873,7 +5876,7 @@ function bot_dsReserveNo_(orderId, n, sheetNext) {
   }
 }
 
-function bot_dsPost_(order, plan, mode) {
+function bot_dsPost_(order, plan, mode, auto) {
   var live = mode === 'робочий';
   var chatId, thread;
   if (live) {
@@ -5883,10 +5886,11 @@ function bot_dsPost_(order, plan, mode) {
     chatId = bot_ownerIds()[0]; thread = '';
     if (!chatId) throw new Error('Немає власника (напишіть боту /start)');
   }
-  var caption = '', post = null;
+  var caption = '', post = null, byHub = '';
   bot_withLock(function () {                                       // № і рядки в таблиці — під блокуванням; файли надсилаємо вже після
     var no = bot_dsNextNo(bot_readOrders());
-    if (live) no = bot_dsReserveNo_(order.id, plan.items.length, no);   // один лічильник з хабом (17.12)
+    if (live) no = bot_dsReserveNo_(order.id, plan.items.length, no, auto);   // один лічильник з хабом (17.12)
+    if (no.posted) { byHub = no.posted; return; }                  // рядки й журнал допише bot_dsOutboxTick_
     var blocks = plan.items.map(function (x, k) { x.no = no + k; return x.extra ? bot_dsExtraLines(x.no, x.item) : bot_dsItemLines(x.no, x.entry, x.item); });
     caption = bot_dsCaption(blocks, plan.ttn, plan.urgent);
     var shown = live ? caption : '🧪 ТЕСТ (у групу не пішло)\n\n' + caption;   // розмітку додає bot_dsSendVisual_
@@ -5902,6 +5906,10 @@ function bot_dsPost_(order, plan, mode) {
       bot_handleOrderMessage(sent, caption, false);                // той самий розбір, що й для повідомлень менеджера
     }
   }, 60000);
+  if (byHub) {
+    bot_log('ІНФО', 'автоподача #' + order.id, 'хаб уже подав №' + byHub + ', удруге не подаю');
+    return 'вже подав хаб';
+  }
   if (live) return bot_dsFinishPost_(post, order);
 
   var t = bot_dsPostState_(order, plan, null, caption);

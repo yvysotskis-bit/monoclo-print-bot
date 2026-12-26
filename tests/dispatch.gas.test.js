@@ -683,3 +683,24 @@ test('Передоплата із сайту + ТТН: бот подає сам;
   env.ctx.bot_setSetting('DISPATCH_PREPAID_SINCE', '07.10.2026 10:00');
   assert.match(env.ctx.bot_dispatchRun(), /#47051: надіслано №3401/);
 });
+
+test('Хаб уже подав замовлення, а в таблиці його ще немає → автоподача не дублює (48060, 26.12)', () => {
+  const env = setup();
+  env.props.HUB_URL = 'https://hub.test/'; env.props.HUB_KEY = 'k';
+  env.ctx.bot_dsSetMode_('робочий');
+  env.setNow('2026-10-07T08:00:00Z');
+  const asked = [];
+  let posted = '3401–3402';
+  env.ctx.bot_hub = (method, path, body) => {
+    if (path === '/api/reserve-no') { asked.push(body); return posted ? { ok: true, posted } : { ok: true, first: body.sheet_next, n: body.n }; }
+    return { ok: true, orders: [], rows: [] };
+  };
+  env.kc.orders.push(order(47060, [P('Футболка Monoclo Formula 1 Christmas Tree - Чорний / L')]));
+  assert.match(env.ctx.bot_dispatchRun(), /#47060: вже подав хаб/);
+  assert.equal(asked[0].auto, true);
+  assert.equal(env.tg.sent.filter(s => String(s.chat_id) === String(GROUP)).length, 0, 'у групу вдруге нічого');
+  assert.equal(env.ctx.bot_readOrders().length, 1);
+  assert.equal(env.kc.puts.length, 0, 'статус поставить запис подачі хабу');
+  posted = '';
+  assert.match(env.ctx.bot_dispatchRun(), /#47060: надіслано №3401/, 'хаб не подавав → бот подає як завжди');
+});
