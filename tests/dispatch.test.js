@@ -35,11 +35,34 @@ test('Назва товару KeyCRM → назва Shopify, тип, колір,
   assert.equal(B.bot_dsItemInfo(prod('Худі Monoclo X', { offer: { properties: [{ name: 'Матеріал', value: '3х нитка (не утеплений)' }] } })).type, 'Худі не утеплене');
 });
 
-test('Кепки не подаються, графітові — як сірі (18.12); аксесуари пропускаються; індивідуальні — вручну', () => {
+test('Графітові худі Саші не подаються: замовлення «вручну» (Юрій, 28.12)', () => {
+  const T = 'Худі Monoclo F1 Happy Holidays - ';
+  const names = [T + 'Графітовий / M / Фліс (утеплений)', T + 'Графітовий / M / Без флісу (не утеплений)', 'Худі оверсайз Blank No Logo - Графітовий / M / Фліс (утеплений)'];
+  names.forEach(n => {
+    const it = B.bot_dsItemInfo(prod(n));
+    assert.equal(it.kind, 'unknown', n); assert.match(it.reason, /графітове худі/);
+  });
+  const ind = sku => prod('Індивідуальний Принт Monoclo', { sku, properties: [{ name: 'Колір', value: 'Графітовий' }, { name: 'Розмір', value: 'M' }] });
+  assert.equal(B.bot_dsItemInfo(ind('IND-MC-0019')).kind, 'unknown');
+  assert.equal(B.bot_dsItemInfo(ind('noflis03')).kind, 'unknown');
+  assert.equal(B.bot_dsItemInfo(ind('IND-MC-TS-15')).kind, 'custom', 'футболка — як раніше');
+  assert.equal(B.bot_dsItemInfo(prod(T + 'Сірий / M / Фліс (утеплений)')).kind, 'print');
+
+  const idx = B.bot_dsMapIndex(MAP);
+  // разом з іншою річчю: усе замовлення вручну, бо посилка одна
+  const p = J(B.bot_dsPlan({ id: 1, products: [prod('Футболка Monoclo Formula 1 Christmas Tree - Чорний / L'), prod(names[0])], shipping: { tracking_code: '20451617040213' } }, idx));
+  assert.equal(p.action, 'manual'); assert.match(p.reason, /графітове худі/);
+
+  // людина в хабі обрала «як сіру» — подається
+  const o = { products: [{ name: names[0], properties: [] }] };
+  B.bot_dsApplyOverrides(o, [{ name: names[0], color: 'Сірий' }]);
+  assert.equal(B.bot_dsItemInfo(o.products[0]).kind, 'print');
+});
+
+test('Кепки не подаються, графітові футболки — як сірі (18.12); аксесуари пропускаються; індивідуальні — вручну', () => {
   assert.equal(B.bot_dsItemInfo(prod('Кепка Red Bull Racing Washed Graphite')).kind, 'excluded');
   assert.equal(B.bot_dsItemInfo(prod('Кепка з вишивкою Monoclo F1')).kind, 'excluded');
   assert.equal(B.bot_dsItemInfo(prod('Футболка Monoclo Formula 1 Happy Holidays Drivers - Графітовий / S')).kind, 'print');
-  assert.equal(B.bot_dsItemInfo(prod('Худі Monoclo F1 Happy Holidays - Графітовий / M / Фліс (утеплений)')).kind, 'print');
   assert.equal(B.bot_dsWantInk('Графітовий'), 'B');
   const gf = [{ id: 'w', name: 'X - W.png' }, { id: 'b', name: 'X - B.png' }];
   assert.deepEqual(J(B.bot_dsPickFiles(gf, 'Графітовий')).files.map(f => f.id), ['b']);
