@@ -4721,7 +4721,7 @@ function bot_menuIndexPrints() {
  * Звідки береться замовлення: KeyCRM (статус «Готово до друку» або оплачене замовлення з сайту з ТТН).
  * Що робимо: кожну позицію шукаємо в аркуші «Мапа принтів» (за назвою товару Shopify), підбираємо файл
  * під колір речі (W — для чорної, B — для білої), складаємо підпис у форматі групи виробництва.
- * Кепки не подаються (Юрій подає їх сам на інше виробництво). Графітові футболки — як сірі, файл B (18.12), графітові худі — вручну (28.12).
+ * Замовлення з кепкою цілком вручну на інше виробництво (Юрій, 02.01). Графітові футболки — як сірі, файл B (18.12), графітові худі — вручну (28.12).
  */
 
 // ---------- назва товару KeyCRM → назва товару Shopify + варіант ----------
@@ -4743,6 +4743,8 @@ function bot_dsKey(title) {
 
 var BOT_DS_SKIP_RE_ = /стік[еи]р|листівк|магніт|сертифікат|ялинк|подарунков|пакуванн|коробк|наліпк|брелок|чохол/i;
 var BOT_DS_CAP_RE_ = /кепк|бейсболк|панам|шапк|cap\b/i;
+/** Текст читає Принт-хаб (src/state.js): слова «є кепка» не змінювати без пари в хабі. */
+var BOT_DS_CAP_REASON = 'у замовленні є кепка — подайте вручну все замовлення на інше виробництво (Валера)';
 var BOT_DS_CUSTOM_RE_ = /індивідуальн|^IND-|^noflis/i;
 
 /**
@@ -5181,7 +5183,7 @@ function bot_dsTrigger(order, cfg) {
  * План подачі одного замовлення (без файлів: їх підбирає Dispatch.gs, бо потрібні назви з Диска).
  * → {action:'post', items:[{item, entry}], excluded:[...], urgent, ttn}
  *   {action:'skip', reason}     — друкувати нічого (лише аксесуари / кепки / графіт)
- *   {action:'manual', reason}   — треба людина (немає в «Мапі», індивідуальний принт, немає ТТН…)
+ *   {action:'manual', reason}   — треба людина (кепка разом з іншими речами, немає в «Мапі», індивідуальний принт, немає ТТН…)
  */
 /** Чи є в замовленні індивідуальна позиція («Індивідуальний Принт Monoclo», IND-MC-…). */
 function bot_dsIsInd(order) {
@@ -5222,6 +5224,11 @@ function bot_dsPlan(order, mapIdx) {
     if (entry.blocked) { problems.push('«' + it.title + '»: ' + entry.blocked); return; }   // поганий файл, Принт-хаб, 16.12
     for (var q = 0; q < it.qty; q++) items.push({ item: it, entry: entry });
   });
+  // кепку робить інше виробництво, а посилка одна: замовлення «кепка + щось до друку» цілком подає людина
+  // (Юрій, 02.01: 47986 поїхало з самим худі). Лише кепка або кепка зі стікерпаком, як і раніше, «пропущено».
+  if (excluded.length && (items.length || customs.length || problems.length || extras.some(function (x) { return x.item.blank; }))) {
+    return { action: 'manual', reason: BOT_DS_CAP_REASON, excluded: excluded };
+  }
   if (customs.length && !problems.length && !items.length) {
     // лише індивідуальні (+ супутні речі): файли дає дизайнер, шукає їх Принт-хаб за картинкою
     if (!bot_isTtn(ttn)) return { action: 'manual', reason: 'немає ТТН', excluded: excluded };
@@ -5229,7 +5236,7 @@ function bot_dsPlan(order, mapIdx) {
   }
   if (customs.length) problems.push('індивідуальний принт разом з іншими речами — подайте вручну');
   if (problems.length) return { action: 'manual', reason: problems.join('; '), excluded: excluded };
-  // супутні речі йдуть після принтів; самі по собі (без кепок/графіту, які подаються окремо) — теж подаємо
+  // супутні речі йдуть після принтів; самі по собі (без кепки) — теж подаємо
   if (items.length || !excluded.length) items = items.concat(extras);
   if (!items.length) return { action: 'skip', reason: excluded.length ? 'лише ' + excluded.join(', ') : 'немає речей для друку', excluded: excluded };
   if (!bot_isTtn(ttn)) return { action: 'manual', reason: 'немає ТТН', excluded: excluded };

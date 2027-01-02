@@ -50,7 +50,7 @@ test('Тестовий режим: подача лише власнику в о�
   const env = setup();
   env.ctx.bot_dsSetMode_('тест');
   env.setNow('2026-10-07T08:00:00Z');
-  env.kc.orders.push(order(47001, [P('Футболка Monoclo Formula 1 Christmas Tree - Чорний / L'), P('Кепка Washed Grey')]));
+  env.kc.orders.push(order(47001, [P('Футболка Monoclo Formula 1 Christmas Tree - Чорний / L')]));
   const out = env.ctx.bot_dispatchRun();
   assert.match(out, /#47001: тест №3401/);
   const toOwner = env.tg.sent.filter(s => String(s.chat_id) === String(OWNER));
@@ -59,13 +59,23 @@ test('Тестовий режим: подача лише власнику в о�
   assert.match(photo.caption, /^🧪 ТЕСТ/);
   assert.match(photo.caption, /3401\. Принт F1 TREE\nФутболка чорна\nL\nПринт позаду\n\n20451618187001/);
   assert.deepEqual(toOwner.filter(s => s.method === 'sendDocument').map(s => s.document), ['F1-TREE-w.png']);
-  assert.ok(toOwner.some(s => /Кепка Washed Grey/.test(s.text || '')), 'кепку названо як не подану');
   assert.equal(env.tg.sent.filter(s => String(s.chat_id) === String(GROUP)).length, 0, 'у групу нічого');
   assert.equal(env.ctx.bot_readOrders().length, 1, 'у таблицю нічого');
   assert.equal(env.kc.puts.length, 0, 'KeyCRM не чіпаємо');
   const n = env.tg.sent.length;
   env.ctx.bot_dispatchRun();
   assert.equal(env.tg.sent.length, n, 'вдруге те саме не надсилаємо');
+});
+
+test('Робочий режим: худі чи футболка з кепкою в групу не йдуть, власник отримує «вручну» (02.01)', () => {
+  const env = setup();
+  env.ctx.bot_dsSetMode_('робочий');
+  env.setNow('2026-10-07T08:00:00Z');
+  env.kc.orders.push(order(47986, [P('Кепка Red Bull Racing Washed Graphite'), P('Футболка Monoclo Formula 1 Christmas Tree - Чорний / L')]));
+  assert.match(env.ctx.bot_dispatchRun(), /#47986: вручну/);
+  assert.equal(env.tg.sent.filter(s => String(s.chat_id) === String(GROUP)).length, 0, 'у групу нічого');
+  assert.equal(env.ctx.bot_readOrders().length, 1, 'у таблицю нічого');
+  assert.ok(env.tg.sent.some(s => String(s.chat_id) === String(OWNER) && /#47986[\s\S]*є кепка/.test(s.text || '')));
 });
 
 test('Робочий режим: група + рядки «Замовлення» + статус KeyCRM 44; два товари, ПОЛУТОН, ТЕРМІНОВО, файли під колір', () => {
