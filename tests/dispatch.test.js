@@ -129,11 +129,10 @@ test('Рішення по замовленню: подати / пропусти�
   const order = (products, extra) => Object.assign({ id: 47414, status_id: 1, payment_status: 'paid', source_id: 212,
     created_at: '2026-12-16T10:00:00.000000Z', shipping: { tracking_code: '20451618182643' }, tags: [], products }, extra || {});
 
-  let p = J(B.bot_dsPlan(order([prod('Футболка Monoclo Formula 1 Christmas Tree - Чорний / L'), prod('Кепка Washed Grey'),
+  let p = J(B.bot_dsPlan(order([prod('Футболка Monoclo Formula 1 Christmas Tree - Чорний / L'),
     prod('Стікерпак Monoclo «Для водія»')]), idx));
   assert.equal(p.action, 'post'); assert.equal(p.items.length, 2); assert.equal(p.urgent, false);
   assert.equal(p.items[1].extra, true, 'стікерпак іде в ту саму посилку, після принта');
-  assert.deepEqual(p.excluded, ['Кепка Washed Grey (кепка)']);
 
   p = J(B.bot_dsPlan(order([prod('Футболка Monoclo Formula 1 Christmas Tree - Чорний / L', { quantity: 2 })], { tags: [{ name: '😈 ПРІОРІТЕТ 😈' }] }), idx));
   assert.equal(p.items.length, 2); assert.equal(p.urgent, true);
@@ -264,6 +263,19 @@ test('Супутні речі (стікерпак, листівка, шкарп�
     assert.equal(r.type, type, name); assert.deepEqual(r.issues, [], name);
   }
   assert.equal(B.bot_dsExtraLabel('Футболка Monoclo NAVI'), '');
+});
+
+test('Кепка разом з річчю до друку → усе замовлення вручну (Юрій 02.01, 47986)', () => {
+  const idx = B.bot_dsMapIndex(MAP);
+  const plan = (...products) => J(B.bot_dsPlan({ id: 47986, status_id: 1, payment_status: 'paid', source_id: 212, shipping: { tracking_code: '20451618182643' }, tags: [], products }, idx));
+  const cap = prod('Кепка Red Bull Racing Washed Graphite'), tee = prod('Футболка Monoclo Formula 1 Christmas Tree - Чорний / L');
+  for (const p of [plan(tee, cap), plan(cap, tee), plan(tee, cap, prod('Стікерпак Monoclo «Для водія»')),
+    plan(cap, prod('Індивідуальний Принт Monoclo - Чорний / L', { sku: 'IND-MC-0022' })),
+    plan(cap, prod('Худі оверсайз Blank No Logo - Чорний / L / Фліс')), plan(cap, prod('Футболка Monoclo Якої Немає - Чорний / L'))]) {
+    assert.equal(p.action, 'manual'); assert.match(p.reason, /є кепка/); assert.ok(!p.items, 'жодної речі в подачу');
+  }
+  assert.equal(plan(cap).action, 'skip', 'сама кепка — як раніше, без сповіщення');
+  assert.equal(plan(tee).action, 'post');
 });
 
 test('Замовлення лише із супутніх речей подається; з кепкою — ні (кепку подаєте самі)', () => {
